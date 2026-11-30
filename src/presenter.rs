@@ -10,6 +10,9 @@ use crate::model::{
 pub const ABOUT_NAME: &str = "Fedora Updater";
 pub const ABOUT_COMMENTS: &str =
     "A desktop front-end for Fedora system, Flatpak, and firmware updates";
+pub const GITHUB_REPO_URL: &str = "https://github.com/rkalla/fedora-updater";
+pub const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/rkalla/fedora-updater/issues/new/choose";
+pub const REPORT_ISSUE_HEADING: &str = "Report an Issue";
 pub const AUTH_DESCRIPTION: &str =
     "A system dialog asks for an administrator password. The password is not stored in this window.";
 
@@ -910,6 +913,227 @@ pub fn phase_completion_notification(
         }),
         _ => None,
     }
+}
+
+/// Non-sensitive host environment facts included in copied issue diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostEnvironment {
+    pub executable_path: Option<String>,
+    pub os_pretty_name: Option<String>,
+    pub kernel_release: Option<String>,
+    pub arch: &'static str,
+    pub desktop: Option<String>,
+    pub session_type: Option<String>,
+}
+
+impl HostEnvironment {
+    /// Collect host environment facts without spawning subprocesses or prompting for auth.
+    pub fn probe() -> Self {
+        let home = std::env::var("HOME").ok();
+        let executable_path = std::env::current_exe()
+            .ok()
+            .map(|p| redact_home_path(&p.display().to_string(), home.as_deref()));
+        let os_pretty_name = std::fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|s| parse_os_release_pretty_name(&s))
+            .or_else(|| {
+                std::fs::read_to_string("/etc/fedora-release")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        let kernel_release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        Self {
+            executable_path,
+            os_pretty_name,
+            kernel_release,
+            arch: std::env::consts::ARCH,
+            desktop: env_non_empty("XDG_CURRENT_DESKTOP"),
+            session_type: env_non_empty("XDG_SESSION_TYPE"),
+        }
+    }
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Extract `PRETTY_NAME` from an `/etc/os-release` document.
+pub fn parse_os_release_pretty_name(os_release: &str) -> Option<String> {
+    for line in os_release.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("PRETTY_NAME=") else {
+            continue;
+        };
+        let value = rest.trim().trim_matches('"').trim_matches('\'').trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+/// Replace a leading `$HOME` directory with `~` so usernames are not leaked in copied paths.
+pub fn redact_home_path(path: &str, home: Option<&str>) -> String {
+    let Some(home) = home.map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) else {
+        return path.to_string();
+    };
+    if path == home {
+        "~".to_string()
+    } else if let Some(rest) = path.strip_prefix(home).filter(|r| r.starts_with('/')) {
+        format!("~{rest}")
+    } else {
+        path.to_string()
+    }
+}
+
+/// Concise, non-sensitive summary of the current [`Phase`] for issue triage.
+pub fn phase_diagnostic_summary(phase: &Phase) -> String {
+    match phase {
+        Phase::Idle(IdleScreen::Fresh) => "Idle (Fresh)".into(),
+        Phase::Idle(IdleScreen::Current { .. }) => "Idle (Up to date)".into(),
+        Phase::Idle(IdleScreen::Warning { title, .. }) => format!("Idle (Warning: {title})"),
+        Phase::Authenticating { purpose, .. } => {
+            let label = match purpose {
+                AuthPurpose::Check => "Check",
+                AuthPurpose::Apply => "Apply",
+            };
+            format!("Authenticating ({label})")
+        }
+        Phase::Checking {
+            packages_so_far,
+            checked_sources,
+            ..
+        } => format!(
+            "Checking ({} sources done, {} found)",
+            checked_sources.len(),
+            packages_so_far.len()
+        ),
+        Phase::Ready {
+            packages,
+            soft_errors,
+        } => format!(
+            "Ready ({} pending, {} warnings)",
+            packages.len(),
+            soft_errors.len()
+        ),
+        Phase::Running(running) => {
+            let pass = match running.pass {
+                RunPass::Download => "Download",
+                RunPass::Apply => "Apply",
+            };
+            format!("Running ({pass} pass, {} packages)", running.packages.len())
+        }
+        Phase::Done {
+            packages,
+            failed,
+            needs_reboot,
+            ..
+        } => {
+            let applied = packages
+                .iter()
+                .filter(|p| p.status == PackageStatus::Completed)
+                .count();
+            format!("Done ({applied} applied, {failed} failed, reboot_needed={needs_reboot})")
+        }
+        Phase::Failed { title, .. } => format!("Failed ({title})"),
+    }
+}
+
+/// Triage snapshot formatted for the in-app "Report an Issue" dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueDiagnostics {
+    pub app_version: String,
+    pub host: HostEnvironment,
+    pub ostree_booted: bool,
+    pub native_dnf_available: bool,
+    pub native_fwupd_available: bool,
+    pub enabled_sources: Vec<String>,
+    pub available_sources: Vec<String>,
+    pub custom_hooks_enabled: usize,
+    pub phase_summary: String,
+    pub activity_log_lines: usize,
+}
+
+/// Format [`IssueDiagnostics`] as copy-ready Markdown for GitHub issue reports.
+pub fn format_issue_diagnostics(diag: &IssueDiagnostics) -> String {
+    let app_line = match diag.host.executable_path.as_deref() {
+        Some(path) if !path.is_empty() => format!("v{} (`{path}`)", diag.app_version),
+        _ => format!("v{}", diag.app_version),
+    };
+    let os_name = diag
+        .host
+        .os_pretty_name
+        .as_deref()
+        .unwrap_or("Unknown OS");
+    let host_mode = if diag.ostree_booted {
+        "Atomic / OSTree (rpm-ostree)"
+    } else {
+        "Standard (DNF)"
+    };
+    let kernel = diag.host.kernel_release.as_deref().unwrap_or("unknown");
+    let desktop = diag.host.desktop.as_deref().unwrap_or("unknown");
+    let session = diag.host.session_type.as_deref().unwrap_or("unknown");
+
+    let dnf_backend = if diag.ostree_booted {
+        "rpm-ostree"
+    } else if diag.native_dnf_available {
+        "dnf5daemon D-Bus"
+    } else {
+        "dnf CLI fallback"
+    };
+    let fwupd_backend = if diag.native_fwupd_available {
+        "D-Bus"
+    } else {
+        "CLI / unavailable"
+    };
+
+    let enabled = if diag.enabled_sources.is_empty() {
+        "none".to_string()
+    } else {
+        diag.enabled_sources.join(", ")
+    };
+    let enabled_line = match diag.custom_hooks_enabled {
+        0 => enabled,
+        1 => format!("{enabled} (1 custom hook enabled)"),
+        n => format!("{enabled} ({n} custom hooks enabled)"),
+    };
+
+    let available = if diag.available_sources.is_empty() {
+        "unknown".to_string()
+    } else {
+        diag.available_sources.join(", ")
+    };
+
+    let log_noun = if diag.activity_log_lines == 1 {
+        "line"
+    } else {
+        "lines"
+    };
+
+    [
+        "### System & App Information".to_string(),
+        format!("- **Fedora Updater:** {app_line}"),
+        format!("- **OS:** {os_name} ({})", diag.host.arch),
+        format!("- **Host Mode:** {host_mode}"),
+        format!("- **Kernel:** {kernel}"),
+        format!("- **Desktop / Session:** {desktop} · {session}"),
+        format!("- **Backends:** DNF: {dnf_backend} · fwupd: {fwupd_backend}"),
+        format!("- **Enabled Sources:** {enabled_line}"),
+        format!("- **Available Sources:** {available}"),
+        format!(
+            "- **App State:** {} · Activity Log: {} {log_noun}",
+            diag.phase_summary, diag.activity_log_lines
+        ),
+    ]
+    .join("\n")
 }
 
 #[cfg(test)]
@@ -2125,5 +2349,92 @@ mod tests {
         assert_eq!(done, 1);
         assert_eq!(total, 2);
         assert_eq!(status, "System done · Dev & Containers in progress");
+    }
+
+    #[test]
+    fn issue_diagnostics_parse_redact_and_format_cleanly() {
+        assert_eq!(
+            parse_os_release_pretty_name(
+                "NAME=\"Fedora Linux\"\nPRETTY_NAME=\"Fedora Linux 44 (Workstation Edition)\"\n"
+            )
+            .as_deref(),
+            Some("Fedora Linux 44 (Workstation Edition)")
+        );
+        assert_eq!(parse_os_release_pretty_name("NAME=Fedora\n"), None);
+
+        assert_eq!(
+            redact_home_path("/home/alice/bin/fedora-updater", Some("/home/alice")),
+            "~/bin/fedora-updater"
+        );
+        assert_eq!(
+            redact_home_path("/home/alice", Some("/home/alice/")),
+            "~"
+        );
+        assert_eq!(
+            redact_home_path("/home/alice2/bin/fedora-updater", Some("/home/alice")),
+            "/home/alice2/bin/fedora-updater"
+        );
+        assert_eq!(
+            redact_home_path("/usr/bin/fedora-updater", Some("/home/alice")),
+            "/usr/bin/fedora-updater"
+        );
+
+        let mut pkg = Package::new_dnf("kernel", "x86_64", "6.14.12", "updates");
+        pkg.status = PackageStatus::Completed;
+        let mut failed_pkg = Package::new_dnf("mesa", "x86_64", "25.0", "updates");
+        failed_pkg.status = PackageStatus::Failed;
+
+        assert_eq!(
+            phase_diagnostic_summary(&Phase::Idle(IdleScreen::Fresh)),
+            "Idle (Fresh)"
+        );
+        assert_eq!(
+            phase_diagnostic_summary(&Phase::Done {
+                packages: vec![pkg, failed_pkg],
+                duration: "12s".into(),
+                needs_reboot: true,
+                failed: 1,
+                failure_reasons: vec!["err".into()],
+            }),
+            "Done (1 applied, 1 failed, reboot_needed=true)"
+        );
+
+        let diag = IssueDiagnostics {
+            app_version: "0.6.0".into(),
+            host: HostEnvironment {
+                executable_path: Some("~/Dev/fedora-updater/bin/fedora-updater".into()),
+                os_pretty_name: Some("Fedora Linux 44 (Workstation Edition)".into()),
+                kernel_release: Some("6.14.11-300.fc44.x86_64".into()),
+                arch: "x86_64",
+                desktop: Some("niri".into()),
+                session_type: Some("wayland".into()),
+            },
+            ostree_booted: false,
+            native_dnf_available: true,
+            native_fwupd_available: true,
+            enabled_sources: vec!["dnf".into(), "flatpak".into(), "fwupd".into()],
+            available_sources: vec![
+                "dnf".into(),
+                "flatpak".into(),
+                "fwupd".into(),
+                "rustup".into(),
+            ],
+            custom_hooks_enabled: 2,
+            phase_summary: "Ready (3 pending, 0 warnings)".into(),
+            activity_log_lines: 42,
+        };
+
+        let formatted = format_issue_diagnostics(&diag);
+        assert!(formatted.starts_with("### System & App Information\n"));
+        assert!(!formatted.ends_with('\n'));
+        assert!(formatted.contains("- **Fedora Updater:** v0.6.0 (`~/Dev/fedora-updater/bin/fedora-updater`)"));
+        assert!(formatted.contains("- **OS:** Fedora Linux 44 (Workstation Edition) (x86_64)"));
+        assert!(formatted.contains("- **Host Mode:** Standard (DNF)"));
+        assert!(formatted.contains("- **Kernel:** 6.14.11-300.fc44.x86_64"));
+        assert!(formatted.contains("- **Desktop / Session:** niri · wayland"));
+        assert!(formatted.contains("- **Backends:** DNF: dnf5daemon D-Bus · fwupd: D-Bus"));
+        assert!(formatted.contains("- **Enabled Sources:** dnf, flatpak, fwupd (2 custom hooks enabled)"));
+        assert!(formatted.contains("- **Available Sources:** dnf, flatpak, fwupd, rustup"));
+        assert!(formatted.contains("- **App State:** Ready (3 pending, 0 warnings) · Activity Log: 42 lines"));
     }
 }

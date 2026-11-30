@@ -12,6 +12,7 @@ use fedora_updater::backend::cleanup::CleanupPlan;
 use fedora_updater::model::format_bytes;
 use fedora_updater::presenter::{
     stale_update_dialog, stop_update_dialog, DialogCopy, ABOUT_COMMENTS, ABOUT_NAME,
+    GITHUB_NEW_ISSUE_URL, GITHUB_REPO_URL, REPORT_ISSUE_HEADING,
 };
 
 pub(super) fn present_about(parent: &impl IsA<gtk::Widget>) {
@@ -19,7 +20,173 @@ pub(super) fn present_about(parent: &impl IsA<gtk::Widget>) {
     dialog.set_application_name(ABOUT_NAME);
     dialog.set_version(fedora_updater::APP_VERSION);
     dialog.set_comments(ABOUT_COMMENTS);
+    dialog.set_website(GITHUB_REPO_URL);
+    dialog.set_issue_url(GITHUB_NEW_ISSUE_URL);
     dialog.present(Some(parent));
+}
+
+pub(super) struct ReportIssueDialogHandles {
+    pub dialog: libadwaita::Dialog,
+    #[cfg(test)]
+    pub diagnostics_text: String,
+    #[cfg(test)]
+    pub copy_diagnostics_btn: gtk::Button,
+    #[cfg(test)]
+    pub copy_url_btn: gtk::Button,
+    #[cfg(test)]
+    pub github_row: libadwaita::ActionRow,
+}
+
+pub(super) fn build_report_issue_dialog(diagnostics: &str) -> ReportIssueDialogHandles {
+    let how_to_group = libadwaita::PreferencesGroup::builder()
+        .title("How to Report")
+        .description(
+            "1. Copy the system and app info below.\n\
+             2. Open an issue on GitHub and describe what happened.\n\
+             3. Paste the copied info into the issue. Screenshots and Activity Log lines \
+             (View → Activity Log → Copy All) are super helpful for triaging!",
+        )
+        .build();
+
+    let github_row = libadwaita::ActionRow::builder()
+        .title("Open New Issue on GitHub")
+        .subtitle(GITHUB_NEW_ISSUE_URL)
+        .activatable(true)
+        .build();
+    let web_icon = gtk::Image::from_icon_name("web-browser-symbolic");
+    web_icon.set_valign(gtk::Align::Center);
+    github_row.add_prefix(&web_icon);
+
+    let copy_url_btn = gtk::Button::from_icon_name("edit-copy-symbolic");
+    copy_url_btn.set_tooltip_text(Some("Copy GitHub issues URL"));
+    copy_url_btn.add_css_class("flat");
+    copy_url_btn.set_valign(gtk::Align::Center);
+    copy_url_btn.update_property(&[gtk::accessible::Property::Label("Copy GitHub issues URL")]);
+    copy_url_btn.connect_clicked(|btn| {
+        btn.clipboard().set_text(GITHUB_NEW_ISSUE_URL);
+        btn.set_icon_name("object-select-symbolic");
+        btn.set_tooltip_text(Some("Copied"));
+        let btn = btn.clone();
+        glib::timeout_add_local_once(Duration::from_millis(1600), move || {
+            btn.set_icon_name("edit-copy-symbolic");
+            btn.set_tooltip_text(Some("Copy GitHub issues URL"));
+        });
+    });
+
+    let ext_icon = gtk::Image::from_icon_name("adw-external-link-symbolic");
+    ext_icon.set_valign(gtk::Align::Center);
+    ext_icon.add_css_class("dimmed");
+    github_row.add_suffix(&copy_url_btn);
+    github_row.add_suffix(&ext_icon);
+    github_row.connect_activated(|row| {
+        let win = row
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok());
+        gtk::UriLauncher::new(GITHUB_NEW_ISSUE_URL).launch(
+            win.as_ref(),
+            None::<&gtk::gio::Cancellable>,
+            |_| {},
+        );
+    });
+    how_to_group.add(&github_row);
+
+    let copy_content = libadwaita::ButtonContent::builder()
+        .icon_name("edit-copy-symbolic")
+        .label("Copy Info")
+        .build();
+    let copy_diagnostics_btn = gtk::Button::builder()
+        .child(&copy_content)
+        .css_classes(["suggested-action"])
+        .valign(gtk::Align::Center)
+        .tooltip_text("Copy system and app information")
+        .build();
+    copy_diagnostics_btn
+        .update_property(&[gtk::accessible::Property::Label("Copy system and app information")]);
+    {
+        let text = diagnostics.to_string();
+        let copy_content = copy_content.clone();
+        copy_diagnostics_btn.connect_clicked(move |btn| {
+            btn.clipboard().set_text(&text);
+            copy_content.set_icon_name("object-select-symbolic");
+            copy_content.set_label("Copied");
+            btn.set_tooltip_text(Some("Copied to clipboard"));
+            let copy_content = copy_content.clone();
+            let btn = btn.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1600), move || {
+                copy_content.set_icon_name("edit-copy-symbolic");
+                copy_content.set_label("Copy Info");
+                btn.set_tooltip_text(Some("Copy system and app information"));
+            });
+        });
+    }
+
+    let diag_group = libadwaita::PreferencesGroup::builder()
+        .title("System and App Information")
+        .description("Includes version, OS, desktop session, backends, and enabled sources — no personal paths or hook commands.")
+        .header_suffix(&copy_diagnostics_btn)
+        .build();
+
+    let text_view = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .left_margin(12)
+        .right_margin(12)
+        .top_margin(10)
+        .bottom_margin(10)
+        .css_classes(["activity-log-view", "caption"])
+        .build();
+    text_view.buffer().set_text(diagnostics);
+
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .min_content_height(170)
+        .max_content_height(240)
+        .child(&text_view)
+        .build();
+
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    card.add_css_class("upgrade-command");
+    card.set_overflow(gtk::Overflow::Hidden);
+    card.append(&scroll);
+    diag_group.add(&card);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    content.set_margin_start(24);
+    content.set_margin_end(24);
+    content.set_margin_top(12);
+    content.set_margin_bottom(24);
+    content.append(&how_to_group);
+    content.append(&diag_group);
+
+    let toolbar = libadwaita::ToolbarView::new();
+    toolbar.add_top_bar(&libadwaita::HeaderBar::new());
+    toolbar.set_content(Some(&content));
+
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title(REPORT_ISSUE_HEADING);
+    dialog.set_content_width(580);
+    dialog.set_follows_content_size(true);
+    dialog.set_child(Some(&toolbar));
+
+    ReportIssueDialogHandles {
+        dialog,
+        #[cfg(test)]
+        diagnostics_text: diagnostics.to_string(),
+        #[cfg(test)]
+        copy_diagnostics_btn,
+        #[cfg(test)]
+        copy_url_btn,
+        #[cfg(test)]
+        github_row,
+    }
+}
+
+pub(super) fn present_report_issue(parent: &impl IsA<gtk::Widget>, diagnostics: &str) {
+    let handles = build_report_issue_dialog(diagnostics);
+    handles.dialog.present(Some(parent));
 }
 
 pub(super) fn build_upgrade_dialog(version: u32) -> (libadwaita::Dialog, Vec<gtk::Box>) {

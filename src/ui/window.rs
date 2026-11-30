@@ -36,12 +36,13 @@ use fedora_updater::orchestrator::{
 use fedora_updater::presenter::{
     about_time_left, activity_log_subtitle, apply_cta_label, cache_activity_note,
     check_progress_for_sources, checking_footnote_of, done_clean_summary_for_packages,
-    done_header_subtitle_for_packages, fail_retry_label, has_completed_gnome_extensions,
-    history_subtitle, idle_chrome, now_playing_subtitle, now_playing_title,
-    phase_completion_notification, pipeline_stage, quiet_ui, ready_banner_title,
-    reboot_trigger_summary, run_heading, running_progress_captions, selection_summary_text,
-    source_summary_line, window_header, DesktopNotification, HeaderView, PipelineStage, QuietInput,
-    AUTH_DESCRIPTION, COMPLETION_NOTIFICATION_ID, GNOME_EXT_RELOGIN_NOTE,
+    done_header_subtitle_for_packages, fail_retry_label, format_issue_diagnostics,
+    has_completed_gnome_extensions, history_subtitle, idle_chrome, now_playing_subtitle,
+    now_playing_title, phase_completion_notification, phase_diagnostic_summary, pipeline_stage,
+    quiet_ui, ready_banner_title, reboot_trigger_summary, run_heading, running_progress_captions,
+    selection_summary_text, source_summary_line, window_header, DesktopNotification, HeaderView,
+    HostEnvironment, IssueDiagnostics, PipelineStage, QuietInput, AUTH_DESCRIPTION,
+    COMPLETION_NOTIFICATION_ID, GNOME_EXT_RELOGIN_NOTE,
 };
 use fedora_updater::privilege::{
     dnf_daemon_is_running, kill_recorded_helper, kill_recorded_local_command,
@@ -873,6 +874,20 @@ pub fn build(app: &Application) {
         about.connect_activate(move |_, _| dialogs::present_about(&window));
     }
     window.add_action(&about);
+
+    let report_issue = gio::SimpleAction::new("report-issue", None);
+    {
+        let widgets = widgets.clone();
+        let state = state.clone();
+        let console = console.clone();
+        report_issue.connect_activate(move |_, _| {
+            let diagnostics =
+                build_live_issue_diagnostics(&widgets, &state.borrow(), &console.borrow());
+            dialogs::present_report_issue(&widgets.window, &diagnostics);
+        });
+    }
+    window.add_action(&report_issue);
+
     app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
 
     let toggle_sidebar_action = gio::SimpleAction::new("toggle-sidebar", None);
@@ -1535,6 +1550,42 @@ fn wire_shell_controls(widgets: &Rc<Widgets>) {
         });
         window.add_controller(key);
     }
+}
+
+fn build_live_issue_diagnostics(
+    widgets: &Widgets,
+    state: &AppState,
+    console: &ConsoleBuffer,
+) -> String {
+    let ostree_booted = widgets.ostree_booted.get();
+    let prefs = widgets.prefs.borrow();
+    let config = prefs.source_config();
+    let enabled_sources = UpdateSource::pref_sources_for_host(ostree_booted)
+        .into_iter()
+        .filter(|src| config.is_enabled(*src))
+        .map(|src| src.pref_key().to_string())
+        .collect();
+    let custom_hooks_enabled = prefs.custom_hooks.iter().filter(|h| h.enabled).count();
+    let available_sources = widgets
+        .source_availability
+        .borrow()
+        .values()
+        .filter(|avail| avail.installed)
+        .map(|avail| avail.pref_key.to_string())
+        .collect();
+
+    format_issue_diagnostics(&IssueDiagnostics {
+        app_version: fedora_updater::APP_VERSION.to_string(),
+        host: HostEnvironment::probe(),
+        ostree_booted,
+        native_dnf_available: widgets.native_dnf_available.get(),
+        native_fwupd_available: widgets.native_fwupd_available.get(),
+        enabled_sources,
+        available_sources,
+        custom_hooks_enabled,
+        phase_summary: phase_diagnostic_summary(&state.phase),
+        activity_log_lines: console.len(),
+    })
 }
 
 fn register_view_actions(
@@ -3321,6 +3372,8 @@ mod tests {
             "pack_end prepends: list the menu before Stop so Stop is the start-side button"
         );
         assert!(xml.contains("win.preferences"));
+        assert!(xml.contains("win.report-issue"));
+        assert!(xml.contains("win.about"));
 
         let installed_at = xml
             .find("id=\"done_installed_heading\"")
@@ -3627,6 +3680,49 @@ mod tests {
         let mut single_labels = Vec::new();
         collect_descendants::<gtk::Label>(&single_row, &mut single_labels);
         assert_eq!(single_labels[0].label().as_str(), "sudo dnf --help");
+
+        // 4) Report an Issue dialog, live diagnostics, and copy button feedback.
+        let widgets = super::Widgets::for_test();
+        widgets.native_dnf_available.set(true);
+        widgets.native_fwupd_available.set(true);
+        let state = fedora_updater::state::AppState::default();
+        let mut console = fedora_updater::console::ConsoleBuffer::new(100);
+        console.push_committed_tagged("orchestrator", "── Fedora Updater v0.6.0 · Check ──");
+        let live_diag = super::build_live_issue_diagnostics(&widgets, &state, &console);
+        assert!(live_diag.contains(&format!("v{}", fedora_updater::APP_VERSION)));
+        assert!(live_diag.contains("DNF: dnf5daemon D-Bus"));
+        assert!(live_diag.contains("Activity Log: 1 line"));
+
+        let report = dialogs::build_report_issue_dialog(&live_diag);
+        assert_eq!(report.dialog.title().as_str(), "Report an Issue");
+        assert_eq!(report.dialog.content_width(), 580);
+        assert!(report.dialog.follows_content_size());
+        assert_eq!(report.diagnostics_text, live_diag);
+        assert_eq!(
+            report.github_row.subtitle().as_deref(),
+            Some(fedora_updater::presenter::GITHUB_NEW_ISSUE_URL)
+        );
+        let mut report_views = Vec::new();
+        if let Some(child) = report.dialog.child() {
+            collect_descendants::<gtk::TextView>(&child, &mut report_views);
+        }
+        assert_eq!(report_views.len(), 1);
+        let buf = report_views[0].buffer();
+        let shown_text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+        assert_eq!(shown_text.as_str(), live_diag.as_str());
+
+        report.copy_diagnostics_btn.emit_clicked();
+        assert_eq!(
+            report.copy_diagnostics_btn.tooltip_text().as_deref(),
+            Some("Copied to clipboard")
+        );
+        report.copy_url_btn.emit_clicked();
+        assert_eq!(
+            report.copy_url_btn.tooltip_text().as_deref(),
+            Some("Copied")
+        );
+        report.dialog.present(Some(&widgets.window));
+        report.dialog.close();
     }
 
     fn verify_all_phases_narrow_and_recovery() {

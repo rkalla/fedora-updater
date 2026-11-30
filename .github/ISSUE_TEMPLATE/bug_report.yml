@@ -7,6 +7,7 @@ body:
     attributes:
       value: |
         Thanks for taking the time to report an issue! Please include as much context as you can so we can reproduce and fix it quickly.
+        Tip: In Fedora Updater, open **Main Menu → Report an Issue** to copy your system & app details with one click.
 
   - type: checkboxes
     id: confirm
