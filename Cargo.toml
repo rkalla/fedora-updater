@@ -1,6 +1,6 @@
 [package]
 name = "fedora-updater"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "A polished GNOME desktop front-end for Fedora system, Flatpak, and firmware updates"
 license = "Apache-2.0"
