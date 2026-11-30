@@ -6,8 +6,9 @@
 //! `InstallRemoteExtension(uuid)`. Silently reports unavailable on non-GNOME
 //! desktops and headless environments.
 
-use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{ErrorKind, Write};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::Value as JsonValue;
@@ -34,6 +35,8 @@ pub const EXTENSION_TYPE_PER_USER: u32 = 2;
 
 const CHECK_DBUS_TIMEOUT: Duration = Duration::from_secs(20);
 const INSTALL_DBUS_TIMEOUT: Duration = Duration::from_secs(120);
+pub const EGO_UPDATE_INFO_URL: &str = "https://extensions.gnome.org/update-info/";
+const EGO_HTTP_TIMEOUT_SECS: &str = "15";
 
 /// Pure parsed metadata for a single GNOME Shell extension entry.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -332,41 +335,134 @@ pub fn packages_from_extensions(
     packages
 }
 
+/// Extract structured [`GnomeExtensionInfo`] entries from a `ListExtensions` D-Bus dictionary.
+pub fn extract_extension_infos(
+    map: &HashMap<String, HashMap<String, OwnedValue>>,
+) -> Vec<GnomeExtensionInfo> {
+    map.iter()
+        .map(|(key, props)| {
+            let uuid = dict_str(props, "uuid")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| key.trim().to_string());
+            let name = dict_str(props, "name");
+            let description = dict_str(props, "description");
+            let url = dict_str(props, "url");
+            let ext_type = props.get("type").and_then(|v| value_as_u32(v));
+            let has_update = props
+                .get("hasUpdate")
+                .and_then(|v| value_as_bool(v))
+                .unwrap_or(false);
+            let version = props.get("version").and_then(|v| value_as_version_string(v));
+            let version_name = dict_str(props, "version-name");
+            let target_version = props
+                .get("update-version")
+                .or_else(|| props.get("target-version"))
+                .and_then(|v| value_as_str(v).or_else(|| value_as_version_string(v)));
+
+            GnomeExtensionInfo {
+                uuid,
+                name,
+                description,
+                url,
+                ext_type,
+                has_update,
+                version,
+                version_name,
+                target_version,
+            }
+        })
+        .collect()
+}
+
 /// Parse `org.gnome.Shell.Extensions.ListExtensions` D-Bus output (`a{sa{sv}}`).
 pub fn parse_extensions_map(map: &HashMap<String, HashMap<String, OwnedValue>>) -> Vec<Package> {
-    let entries = map.iter().map(|(key, props)| {
-        let uuid = dict_str(props, "uuid")
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| key.trim().to_string());
-        let name = dict_str(props, "name");
-        let description = dict_str(props, "description");
-        let url = dict_str(props, "url");
-        let ext_type = props.get("type").and_then(|v| value_as_u32(v));
-        let has_update = props
-            .get("hasUpdate")
-            .and_then(|v| value_as_bool(v))
-            .unwrap_or(false);
-        let version = props.get("version").and_then(|v| value_as_version_string(v));
-        let version_name = dict_str(props, "version-name");
-        let target_version = props
-            .get("update-version")
-            .or_else(|| props.get("target-version"))
-            .and_then(|v| value_as_str(v).or_else(|| value_as_version_string(v)));
+    packages_from_extensions(extract_extension_infos(map))
+}
 
-        GnomeExtensionInfo {
-            uuid,
-            name,
-            description,
-            url,
-            ext_type,
-            has_update,
-            version,
-            version_name,
-            target_version,
+/// Parse a numeric extension version (`"v54"` or `"54"`) for E.G.O. `update-info` requests.
+pub fn parse_extension_version_int(version: Option<&str>) -> Option<u64> {
+    let raw = version?.trim();
+    let digits = raw
+        .strip_prefix('v')
+        .or_else(|| raw.strip_prefix('V'))
+        .unwrap_or(raw)
+        .trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
+
+/// Build the JSON request body expected by `https://extensions.gnome.org/update-info/`.
+pub fn build_ego_update_request_body(entries: &[GnomeExtensionInfo]) -> Option<String> {
+    let mut payload: BTreeMap<String, JsonValue> = BTreeMap::new();
+    for entry in entries {
+        if entry.ext_type != Some(EXTENSION_TYPE_PER_USER) || entry.has_update {
+            continue;
         }
-    });
-    packages_from_extensions(entries)
+        let uuid = entry.uuid.trim();
+        if uuid.is_empty() {
+            continue;
+        }
+        if let Some(ver) = parse_extension_version_int(entry.version.as_deref()) {
+            payload.insert(uuid.to_string(), serde_json::json!({ "version": ver }));
+        }
+    }
+    (!payload.is_empty()).then(|| serde_json::to_string(&payload).ok()).flatten()
+}
+
+/// Percent-encode a query parameter value cleanly without external URL dependencies.
+pub fn build_ego_update_url(shell_version: &str) -> String {
+    let mut encoded = String::new();
+    for byte in shell_version.trim().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("{EGO_UPDATE_INFO_URL}?shell_version={encoded}")
+}
+
+/// Parse the JSON object `{ "<uuid>": "<operation>" }` returned by `update-info`.
+pub fn parse_ego_update_response(raw: &str) -> Result<HashMap<String, String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let doc: JsonValue = serde_json::from_str(trimmed)
+        .map_err(|e| format!("invalid extensions.gnome.org JSON: {e}"))?;
+    let obj = doc
+        .as_object()
+        .ok_or_else(|| "extensions.gnome.org response must be a JSON object".to_string())?;
+    let mut ops = HashMap::with_capacity(obj.len());
+    for (uuid, val) in obj {
+        if let Some(op) = val.as_str() {
+            ops.insert(uuid.trim().to_string(), op.trim().to_string());
+        }
+    }
+    Ok(ops)
+}
+
+/// Flag per-user extensions for which E.G.O. returned `"upgrade"` or `"downgrade"`.
+pub fn apply_ego_update_operations(
+    entries: &mut [GnomeExtensionInfo],
+    ops: &HashMap<String, String>,
+) -> usize {
+    let mut updated = 0;
+    for entry in entries {
+        if entry.ext_type != Some(EXTENSION_TYPE_PER_USER) || entry.has_update {
+            continue;
+        }
+        if let Some(op) = ops.get(entry.uuid.trim()) {
+            if op.eq_ignore_ascii_case("upgrade") || op.eq_ignore_ascii_case("downgrade") {
+                entry.has_update = true;
+                updated += 1;
+            }
+        }
+    }
+    updated
 }
 
 /// Parse a JSON fixture matching the `ListExtensions` dictionary schema (`{ "<uuid>": { ... } }`).
@@ -486,7 +582,57 @@ pub fn interpret_install_reply(uuid: &str, reply: Result<String, String>) -> Res
     }
 }
 
-/// Check for pending user-installed GNOME Shell extension updates over session D-Bus.
+fn query_ego_update_info(
+    shell_version: &str,
+    request_body: &str,
+) -> Result<HashMap<String, String>, String> {
+    let url = build_ego_update_url(shell_version);
+    let mut child = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            EGO_HTTP_TIMEOUT_SECS,
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            "Accept: application/json",
+            "--data-binary",
+            "@-",
+            &url,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to invoke curl for {EGO_UPDATE_INFO_URL}: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(request_body.as_bytes())
+            .map_err(|e| format!("Failed to write E.G.O. payload to curl: {e}"))?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting on curl for {EGO_UPDATE_INFO_URL}: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("curl exited {:?} querying {EGO_UPDATE_INFO_URL}", out.status.code())
+        } else {
+            detail.to_string()
+        });
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    parse_ego_update_response(&body)
+}
+
+/// Check for pending user-installed GNOME Shell extension updates over session D-Bus
+/// plus a direct read-only query to `extensions.gnome.org` so results do not race
+/// GNOME Shell's un-awaited `CheckForUpdates()` task.
 pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
     let proxy = match open_extensions_proxy(CHECK_DBUS_TIMEOUT) {
         Ok(p) => p,
@@ -496,19 +642,6 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
     };
 
     on_line("Checking GNOME Shell extensions for updates…".into());
-    let mut check_warning: Option<String> = None;
-    match proxy.call::<_, _, ()>("CheckForUpdates", &()) {
-        Ok(()) => {}
-        Err(e) if is_session_dbus_unavailable(&e) => {
-            return NativeOutcome::Unavailable(e.to_string());
-        }
-        Err(e) => {
-            let msg = format!("GNOME Shell CheckForUpdates failed: {e}");
-            on_line(format!("Warning: {msg}"));
-            check_warning = Some(msg);
-        }
-    }
-
     let raw_map: HashMap<String, HashMap<String, OwnedValue>> =
         match proxy.call("ListExtensions", &()) {
             Ok(m) => m,
@@ -522,7 +655,56 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
             }
         };
 
-    let packages = parse_extensions_map(&raw_map);
+    let mut entries = extract_extension_infos(&raw_map);
+    if !entries
+        .iter()
+        .any(|e| e.ext_type == Some(EXTENSION_TYPE_PER_USER))
+    {
+        on_line("0 GNOME Shell extension update(s)".into());
+        return NativeOutcome::Handled(Ok(Vec::new()));
+    }
+
+    // Trigger GNOME Shell's own background update download so `hasUpdate` stays synced
+    // in Shell memory, without relying on its fire-and-forget HTTP timing.
+    let mut check_warning: Option<String> = None;
+    match proxy.call::<_, _, ()>("CheckForUpdates", &()) {
+        Ok(()) => {}
+        Err(e) if is_session_dbus_unavailable(&e) => {
+            return NativeOutcome::Unavailable(e.to_string());
+        }
+        Err(e) => {
+            let msg = format!("GNOME Shell CheckForUpdates failed: {e}");
+            on_line(format!("Warning: {msg}"));
+            check_warning = Some(msg);
+        }
+    }
+
+    if let Some(req_body) = build_ego_update_request_body(&entries) {
+        match proxy.get_property::<String>("ShellVersion") {
+            Ok(shell_version) if !shell_version.trim().is_empty() => {
+                match query_ego_update_info(&shell_version, &req_body) {
+                    Ok(ops) => {
+                        apply_ego_update_operations(&mut entries, &ops);
+                    }
+                    Err(err) => {
+                        on_line(format!(
+                            "Direct extensions.gnome.org check skipped (using Shell cache): {err}"
+                        ));
+                    }
+                }
+            }
+            Ok(_) => {
+                on_line("GNOME Shell ShellVersion property is empty; using Shell cache".into());
+            }
+            Err(e) => {
+                on_line(format!(
+                    "Could not read GNOME Shell ShellVersion ({e}); using Shell cache"
+                ));
+            }
+        }
+    }
+
+    let packages = packages_from_extensions(entries);
     if packages.is_empty() {
         if let Some(warn) = check_warning {
             return NativeOutcome::Handled(Err(warn));
@@ -839,6 +1021,79 @@ mod tests {
         assert_eq!(called, vec!["ext-a@example.org"]);
         assert_eq!(outcome_c.completed, 1);
         assert!(outcome_c.cancelled);
+    }
+
+    #[test]
+    fn ego_update_info_payload_url_response_and_merge() {
+        assert_eq!(parse_extension_version_int(Some("v54")), Some(54));
+        assert_eq!(parse_extension_version_int(Some(" 98 ")), Some(98));
+        assert_eq!(parse_extension_version_int(Some("1.2.3")), None);
+        assert_eq!(parse_extension_version_int(None), None);
+
+        assert_eq!(
+            build_ego_update_url("50.1"),
+            "https://extensions.gnome.org/update-info/?shell_version=50.1"
+        );
+        assert_eq!(
+            build_ego_update_url("50 alpha"),
+            "https://extensions.gnome.org/update-info/?shell_version=50%20alpha"
+        );
+
+        let mut entries = vec![
+            GnomeExtensionInfo {
+                uuid: "sys@gnome.org".into(),
+                ext_type: Some(EXTENSION_TYPE_SYSTEM),
+                has_update: false,
+                version: Some("v10".into()),
+                ..Default::default()
+            },
+            GnomeExtensionInfo {
+                uuid: "already@example.org".into(),
+                ext_type: Some(EXTENSION_TYPE_PER_USER),
+                has_update: true,
+                version: Some("v12".into()),
+                ..Default::default()
+            },
+            GnomeExtensionInfo {
+                uuid: "dash-to-dock@micxgx.gmail.com".into(),
+                name: Some("Dash to Dock".into()),
+                ext_type: Some(EXTENSION_TYPE_PER_USER),
+                has_update: false,
+                version: Some("v98".into()),
+                ..Default::default()
+            },
+            GnomeExtensionInfo {
+                uuid: "down@example.org".into(),
+                name: Some("Downgrade Ext".into()),
+                ext_type: Some(EXTENSION_TYPE_PER_USER),
+                has_update: false,
+                version: Some("v7".into()),
+                ..Default::default()
+            },
+        ];
+
+        let body = build_ego_update_request_body(&entries).expect("payload json");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["dash-to-dock@micxgx.gmail.com"]["version"], 98);
+        assert_eq!(parsed["down@example.org"]["version"], 7);
+        assert!(parsed.get("sys@gnome.org").is_none());
+        assert!(parsed.get("already@example.org").is_none());
+
+        let ops = parse_ego_update_response(
+            r#"{"dash-to-dock@micxgx.gmail.com":"upgrade","down@example.org":"downgrade","sys@gnome.org":"upgrade","other@example.org":"blacklist"}"#,
+        )
+        .unwrap();
+        let flagged = apply_ego_update_operations(&mut entries, &ops);
+        assert_eq!(flagged, 2);
+        assert!(!entries[0].has_update);
+        assert!(entries[1].has_update);
+        assert!(entries[2].has_update);
+        assert!(entries[3].has_update);
+
+        let pkgs = packages_from_extensions(entries);
+        assert_eq!(pkgs.len(), 3);
+        assert!(pkgs.iter().any(|p| p.id == "gnome-ext:dash-to-dock@micxgx.gmail.com"));
+        assert!(pkgs.iter().any(|p| p.id == "gnome-ext:down@example.org"));
     }
 
     #[test]

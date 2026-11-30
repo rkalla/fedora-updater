@@ -805,10 +805,75 @@ impl Drop for TempWorkDir {
     }
 }
 
-fn download_to_file(url: &str, dest: &Path, timeout_secs: &str) -> Result<File, String> {
-    let dest_str = dest.to_string_lossy();
+/// Build `curl` arguments for downloading firmware metadata, adding HTTP conditional
+/// `If-Modified-Since` (`-z <cache_file>`) when an existing cache file is provided.
+pub fn build_conditional_curl_args(
+    url: &str,
+    dest: &Path,
+    cache_file: Option<&Path>,
+    timeout_secs: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        "-fsSL".to_string(),
+        "--max-time".to_string(),
+        timeout_secs.to_string(),
+    ];
+    if let Some(cache) = cache_file {
+        args.push("-z".to_string());
+        args.push(cache.to_string_lossy().into_owned());
+        args.push("-w".to_string());
+        args.push("%{http_code}".to_string());
+    }
+    args.push("-o".to_string());
+    args.push(dest.to_string_lossy().into_owned());
+    args.push(url.to_string());
+    args
+}
+
+/// True when `curl` with `-z` reported `304 Not Modified` (no updated payload written).
+pub fn is_conditional_not_modified(http_code_stdout: &str, dest_exists: bool) -> bool {
+    let code = http_code_stdout.trim();
+    code == "304" || (!dest_exists && code.is_empty())
+}
+
+enum ConditionalDownload {
+    Updated(File),
+    NotModified,
+}
+
+fn download_conditional(
+    url: &str,
+    dest: &Path,
+    cache_file: &Path,
+    timeout_secs: &str,
+) -> Result<ConditionalDownload, String> {
+    let args = build_conditional_curl_args(url, dest, Some(cache_file), timeout_secs);
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", timeout_secs, "-o", &dest_str, url])
+        .args(&args)
+        .output()
+        .map_err(|e| format!("Failed to invoke curl for {url}: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("curl failed downloading {url} (exit {:?})", out.status.code())
+        } else {
+            format!("Failed to download {url}: {detail}")
+        });
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if is_conditional_not_modified(&stdout, dest.exists()) {
+        return Ok(ConditionalDownload::NotModified);
+    }
+    let file = File::open(dest)
+        .map_err(|e| format!("Failed to open downloaded {}: {e}", dest.display()))?;
+    Ok(ConditionalDownload::Updated(file))
+}
+
+fn download_to_file(url: &str, dest: &Path, timeout_secs: &str) -> Result<File, String> {
+    let args = build_conditional_curl_args(url, dest, None, timeout_secs);
+    let out = Command::new("curl")
+        .args(&args)
         .output()
         .map_err(|e| format!("Failed to invoke curl for {url}: {e}"))?;
     if !out.status.success() {
@@ -856,21 +921,50 @@ fn refresh_stale_remotes(proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) {
         if !remote.enabled || (!uri.starts_with("https://") && !uri.starts_with("http://")) {
             continue;
         }
-        if !is_remote_stale(&remote, now_secs) {
-            on_line(format!("LVFS remote {} metadata is up to date", remote.remote_id));
-            continue;
-        }
-        on_line(format!("Refreshing firmware metadata for {}…", remote.remote_id));
         let Ok(tmp) = TempWorkDir::create("fwupd-meta") else {
             continue;
         };
         let data_path = tmp.path().join("metadata.xml.zst");
         let sig_path = tmp.path().join("metadata.xml.zst.jcat");
         let sig_uri = format!("{uri}.jcat");
-        match (
-            download_to_file(uri, &data_path, "30"),
-            download_to_file(&sig_uri, &sig_path, "30"),
-        ) {
+
+        let data_res = if !is_remote_stale(&remote, now_secs) {
+            if let Some(cache_path) = remote
+                .filename_cache
+                .as_deref()
+                .map(Path::new)
+                .filter(|p| p.exists())
+            {
+                match download_conditional(uri, &data_path, cache_path, "15") {
+                    Ok(ConditionalDownload::NotModified) => {
+                        on_line(format!("LVFS remote {} metadata is up to date", remote.remote_id));
+                        continue;
+                    }
+                    Ok(ConditionalDownload::Updated(f)) => {
+                        on_line(format!(
+                            "Refreshing firmware metadata for {} (new metadata available)…",
+                            remote.remote_id
+                        ));
+                        Ok(f)
+                    }
+                    Err(e) => {
+                        on_line(format!(
+                            "Conditional check for {} skipped (using cached metadata): {e}",
+                            remote.remote_id
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                on_line(format!("Refreshing firmware metadata for {}…", remote.remote_id));
+                download_to_file(uri, &data_path, "30")
+            }
+        } else {
+            on_line(format!("Refreshing firmware metadata for {}…", remote.remote_id));
+            download_to_file(uri, &data_path, "30")
+        };
+
+        match (data_res, download_to_file(&sig_uri, &sig_path, "30")) {
             (Ok(data_file), Ok(sig_file)) => {
                 let data_fd = OwnedFd::from(StdOwnedFd::from(data_file));
                 let sig_fd = OwnedFd::from(StdOwnedFd::from(sig_file));
@@ -1457,6 +1551,47 @@ mod tests {
             req.message.as_deref(),
             Some("Unplug and reconnect USB-C dock")
         );
+    }
+
+    #[test]
+    fn conditional_curl_args_and_304_not_modified_detection() {
+        let dest = Path::new("/tmp/meta.xml.zst");
+        let cache = Path::new("/var/cache/fwupd/lvfs.xml.zst");
+
+        let uncond = build_conditional_curl_args("https://lvfs.example/meta.xml.zst", dest, None, "30");
+        assert_eq!(
+            uncond,
+            vec![
+                "-fsSL",
+                "--max-time",
+                "30",
+                "-o",
+                "/tmp/meta.xml.zst",
+                "https://lvfs.example/meta.xml.zst",
+            ]
+        );
+
+        let cond = build_conditional_curl_args("https://lvfs.example/meta.xml.zst", dest, Some(cache), "15");
+        assert_eq!(
+            cond,
+            vec![
+                "-fsSL",
+                "--max-time",
+                "15",
+                "-z",
+                "/var/cache/fwupd/lvfs.xml.zst",
+                "-w",
+                "%{http_code}",
+                "-o",
+                "/tmp/meta.xml.zst",
+                "https://lvfs.example/meta.xml.zst",
+            ]
+        );
+
+        assert!(is_conditional_not_modified("304", false));
+        assert!(is_conditional_not_modified(" 304\n", true));
+        assert!(is_conditional_not_modified("", false));
+        assert!(!is_conditional_not_modified("200", true));
     }
 
     #[test]

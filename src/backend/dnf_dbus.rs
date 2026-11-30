@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use zbus::blocking::fdo::DBusProxy;
@@ -31,7 +31,7 @@ use crate::model::{
 };
 use crate::orchestrator::WorkCancel;
 
-use super::dnf::{package_implies_reboot, strip_to_package_name};
+use super::dnf::{is_plausible_arch, package_implies_reboot, strip_to_package_name};
 use super::fwupd_dbus::{FwupdHistoryEntry, FwupdUpdateState};
 use super::logind::is_dbus_unavailable;
 use super::{NativeOutcome, ProgressHint};
@@ -40,11 +40,23 @@ pub const DNF_DEST: &str = "org.rpm.dnf.v0";
 pub const DNF_ROOT_PATH: &str = "/org/rpm/dnf/v0";
 pub const SESSION_MANAGER_IFACE: &str = "org.rpm.dnf.v0.SessionManager";
 pub const BASE_IFACE: &str = "org.rpm.dnf.v0.Base";
+pub const REPO_IFACE: &str = "org.rpm.dnf.v0.rpm.Repo";
 pub const RPM_IFACE: &str = "org.rpm.dnf.v0.rpm.Rpm";
 pub const ADVISORY_IFACE: &str = "org.rpm.dnf.v0.Advisory";
 pub const GOAL_IFACE: &str = "org.rpm.dnf.v0.Goal";
 pub const HISTORY_IFACE: &str = "org.rpm.dnf.v0.History";
 pub const OFFLINE_IFACE: &str = "org.rpm.dnf.v0.Offline";
+
+pub const REPO_LIST_ATTRS: &[&str] = &[
+    "id",
+    "enabled",
+    "baseurl",
+    "metalink",
+    "mirrorlist",
+    "metadata_expire",
+    "cache_updated",
+    "timestamp",
+];
 
 pub const LIST_PACKAGE_ATTRS: &[&str] = &[
     "name",
@@ -148,6 +160,36 @@ pub fn open_session_options() -> HashMap<&'static str, Value<'static>> {
     HashMap::new()
 }
 
+/// Non-interactive options map (`{"interactive": false}`) for read-only D-Bus calls.
+pub fn non_interactive_options() -> HashMap<&'static str, Value<'static>> {
+    let mut opts = HashMap::new();
+    opts.insert("interactive", Value::Bool(false));
+    opts
+}
+
+/// Options passed to `Base.clean_with_options("expire-cache", ...)`.
+pub fn expire_cache_options() -> HashMap<&'static str, Value<'static>> {
+    non_interactive_options()
+}
+
+/// Options passed to `Rpm.list_fd` / `Rpm.list`.
+///
+/// For `scope == "upgrades"`, sets `"latest-limit": 1` so repositories that retain
+/// multiple versions only report the newest candidate per `name.arch`.
+pub fn list_rpm_options<'a>(scope: &'a str, patterns: &'a [String]) -> HashMap<&'static str, Value<'a>> {
+    let mut opts: HashMap<&'static str, Value<'a>> = HashMap::new();
+    opts.insert("scope", Value::Str(scope.into()));
+    opts.insert("package_attrs", Value::from(LIST_PACKAGE_ATTRS.to_vec()));
+    if scope == "upgrades" {
+        opts.insert("latest-limit", Value::I32(1));
+    }
+    if !patterns.is_empty() {
+        let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+        opts.insert("patterns", Value::from(refs));
+    }
+    opts
+}
+
 /// Options passed to `Goal.resolve`.
 pub fn resolve_options() -> HashMap<&'static str, Value<'static>> {
     let mut opts = HashMap::new();
@@ -191,7 +233,7 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct DnfRpmRecord {
     #[serde(default)]
     pub id: Option<i64>,
@@ -476,6 +518,167 @@ pub fn upgrade_specs_from_packages(packages: &[Package]) -> Vec<String> {
         }
     }
     specs
+}
+
+/// Extract bare package name from a `name` or `name.arch` DNF spec.
+pub fn spec_package_name(spec: &str) -> &str {
+    let trimmed = spec.trim();
+    if let Some((name, suffix)) = trimmed.rsplit_once('.') {
+        if is_plausible_arch(suffix) {
+            return name;
+        }
+    }
+    trimmed
+}
+
+/// Partition package specs into installed packages (`Rpm.upgrade`) vs not-yet-installed
+/// obsoleting replacement packages (`Rpm.install`).
+pub fn partition_upgrade_and_install_specs(
+    specs: &[String],
+    installed_names: &HashSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut upgrade_specs = Vec::new();
+    let mut install_specs = Vec::new();
+    for spec in specs {
+        let name = spec_package_name(spec);
+        if installed_names.contains(spec.as_str()) || installed_names.contains(name) {
+            upgrade_specs.push(spec.clone());
+        } else {
+            install_specs.push(spec.clone());
+        }
+    }
+    (upgrade_specs, install_specs)
+}
+
+/// Repository metadata summary returned by `org.rpm.dnf.v0.rpm.Repo.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DnfRepoInfo {
+    pub id: String,
+    pub enabled: bool,
+    pub baseurl: Vec<String>,
+    pub metalink: Option<String>,
+    pub mirrorlist: Option<String>,
+    pub metadata_expire: Option<i64>,
+    pub cache_updated: Option<i64>,
+    pub timestamp: Option<i64>,
+}
+
+fn is_http_remote(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+impl DnfRepoInfo {
+    /// True when this enabled repository fetches remote HTTP/HTTPS metadata that can expire.
+    pub fn is_remote_expirable(&self) -> bool {
+        if !self.enabled || self.id.trim().is_empty() || self.metadata_expire == Some(-1) {
+            return false;
+        }
+        self.metalink.as_deref().is_some_and(is_http_remote)
+            || self.mirrorlist.as_deref().is_some_and(is_http_remote)
+            || self.baseurl.iter().any(|u| is_http_remote(u))
+    }
+}
+
+/// Extract a repository ID from a `dnf5daemon` `download_id` (e.g. `"repo:updates"` → `Some("updates")`).
+pub fn extract_repo_download_id(download_id: &str) -> Option<&str> {
+    download_id
+        .strip_prefix("repo:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Identify enabled remote repositories whose metadata was likely skipped or poisoned by a
+/// concurrent `dnf5daemon-server` refresh race during `Base.read_all_repos()`.
+pub fn find_raced_remote_repos(
+    repos: &[DnfRepoInfo],
+    refreshed_repo_ids: &HashSet<String>,
+    scan_started_unix: i64,
+) -> Vec<String> {
+    let mut raced = Vec::new();
+    let saw_some_download = !refreshed_repo_ids.is_empty();
+    let recent_threshold = scan_started_unix.saturating_sub(5);
+
+    for repo in repos {
+        if !repo.is_remote_expirable() || refreshed_repo_ids.contains(&repo.id) {
+            continue;
+        }
+        let touched_during_scan = repo
+            .cache_updated
+            .is_some_and(|ts| ts >= recent_threshold);
+        if saw_some_download || touched_during_scan {
+            raced.push(repo.id.clone());
+        }
+    }
+    raced.sort();
+    raced.dedup();
+    raced
+}
+
+/// Parsed tuple from `org.rpm.dnf.v0.Goal.resolve`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalResolvedPackage {
+    pub object_type: String,
+    pub action: String,
+    pub replaces: Vec<String>,
+    pub record: DnfRpmRecord,
+}
+
+/// Extract obsoleting replacement packages resolved by `Goal.resolve` that are not already
+/// covered by `Rpm.list_fd(scope="upgrades")`.
+pub fn extract_obsoleting_upgrades(
+    items: &[GoalResolvedPackage],
+    existing_upgrades: &[DnfRpmRecord],
+) -> Vec<DnfRpmRecord> {
+    let mut existing_keys: HashSet<(String, String)> = existing_upgrades
+        .iter()
+        .map(|r| (r.name.clone(), r.arch.clone()))
+        .collect();
+    let mut replaced_by_id: HashMap<String, &str> = HashMap::new();
+    for item in items {
+        if item.action.eq_ignore_ascii_case("Replaced") && !item.record.name.is_empty() {
+            if let Some(id) = item.record.id {
+                replaced_by_id.insert(id.to_string(), item.record.name.as_str());
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for item in items {
+        if !item.object_type.eq_ignore_ascii_case("Package") || item.replaces.is_empty() {
+            continue;
+        }
+        if !item.action.eq_ignore_ascii_case("Upgrade")
+            && !item.action.eq_ignore_ascii_case("Install")
+        {
+            continue;
+        }
+        let mut rec = item.record.clone();
+        if rec.name.is_empty() || rec.display_evr().is_empty() {
+            continue;
+        }
+        if !existing_keys.insert((rec.name.clone(), rec.arch.clone())) {
+            continue;
+        }
+        if rec
+            .summary
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            let mut old_names: Vec<&str> = item
+                .replaces
+                .iter()
+                .filter_map(|rid| replaced_by_id.get(rid.as_str()).copied())
+                .collect();
+            old_names.sort_unstable();
+            old_names.dedup();
+            if !old_names.is_empty() {
+                rec.summary = Some(format!("Replaces {}", old_names.join(", ")));
+            }
+        }
+        out.push(rec);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1311,44 +1514,320 @@ impl Drop for SessionGuard<'_> {
     }
 }
 
+type ResolveItem = (
+    String,
+    String,
+    String,
+    HashMap<String, OwnedValue>,
+    HashMap<String, OwnedValue>,
+);
+
+enum ReadReposError {
+    Unavailable(String),
+    Failed(String),
+}
+
+impl ReadReposError {
+    fn from_zbus(err: zbus::Error, ctx: &str) -> Self {
+        if is_dbus_unavailable(&err) {
+            Self::Unavailable(err.to_string())
+        } else {
+            Self::Failed(format!("{ctx}: {err}"))
+        }
+    }
+}
+
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn expire_repo_cache(base_proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) -> Result<(), NativeOutcome<Vec<Package>>> {
+    let res: Result<(bool, String), _> =
+        base_proxy.call("clean_with_options", &("expire-cache", expire_cache_options()));
+    let outcome = match res {
+        Ok(pair) => Ok(pair),
+        Err(zbus::Error::MethodError(ref name, _, _)) if name.as_str().ends_with("UnknownMethod") => {
+            base_proxy.call::<_, _, (bool, String)>("clean", &("expire-cache",))
+        }
+        Err(e) => Err(e),
+    };
+    match outcome {
+        Ok((true, _)) => Ok(()),
+        Ok((false, msg)) => {
+            if !msg.trim().is_empty() {
+                on_line(format!("Warning: Base.clean(expire-cache): {}", msg.trim()));
+            }
+            Ok(())
+        }
+        Err(e) if is_dbus_unavailable(&e) => Err(NativeOutcome::Unavailable(e.to_string())),
+        Err(e) => {
+            on_line(format!("Warning: could not expire DNF cache before refresh: {e}"));
+            Ok(())
+        }
+    }
+}
+
+fn record_repo_download_signal(
+    msg: &zbus::Message,
+    expected_session: &str,
+    refreshed_repos: &mut HashSet<String>,
+) {
+    match decode_dnf_dbus_signal(msg, expected_session, 0) {
+        Some(DnfDbusSignal::DownloadAddNew { download_id, .. }) => {
+            if let Some(id) = extract_repo_download_id(&download_id) {
+                refreshed_repos.insert(id.to_string());
+            }
+        }
+        Some(DnfDbusSignal::DownloadEnd {
+            download_id,
+            transfer_status,
+            ..
+        }) => {
+            if let Some(id) = extract_repo_download_id(&download_id) {
+                if transfer_status == 2 {
+                    refreshed_repos.remove(id);
+                } else {
+                    refreshed_repos.insert(id.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn read_all_repos_tracking_downloads(
+    conn: &Connection,
+    session_path: &str,
+) -> Result<HashSet<String>, ReadReposError> {
+    let ctx = glib::MainContext::new();
+    ctx.block_on(async {
+        let async_conn = conn.inner();
+        let base_proxy = zbus::Proxy::new(async_conn, DNF_DEST, session_path, BASE_IFACE)
+            .await
+            .map_err(|e| ReadReposError::from_zbus(e, "Base async proxy failed"))?;
+        let base_rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .interface(BASE_IFACE)
+            .map_err(|e| ReadReposError::Failed(e.to_string()))?
+            .build()
+            .to_owned();
+        let mut base_stream = MessageStream::for_match_rule(base_rule, async_conn, None)
+            .await
+            .map_err(|e| {
+                ReadReposError::Failed(format!("Could not subscribe to Base signals: {e}"))
+            })?;
+
+        let mut refreshed_repos = HashSet::new();
+        let mut read_fut = Box::pin(base_proxy.call::<_, _, bool>("read_all_repos", &()));
+
+        let read_ok = poll_fn(|cx| {
+            while let Poll::Ready(Some(msg_res)) = Pin::new(&mut base_stream).poll_next(cx) {
+                if let Ok(msg) = msg_res {
+                    record_repo_download_signal(&msg, session_path, &mut refreshed_repos);
+                }
+            }
+            match read_fut.as_mut().poll(cx) {
+                Poll::Ready(res) => {
+                    while let Poll::Ready(Some(msg_res)) = Pin::new(&mut base_stream).poll_next(cx) {
+                        if let Ok(msg) = msg_res {
+                            record_repo_download_signal(&msg, session_path, &mut refreshed_repos);
+                        }
+                    }
+                    Poll::Ready(res)
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
+        .map_err(|e| ReadReposError::from_zbus(e, "Base.read_all_repos failed"))?;
+
+        if !read_ok {
+            return Err(ReadReposError::Failed(
+                "dnf5daemon Base.read_all_repos returned false".into(),
+            ));
+        }
+        Ok(refreshed_repos)
+    })
+}
+
+fn query_enabled_repos(conn: &Connection, session_path: &str) -> Result<Vec<DnfRepoInfo>, String> {
+    let repo_proxy = Proxy::new(conn, DNF_DEST, session_path, REPO_IFACE)
+        .map_err(|e| format!("Repo proxy failed: {e}"))?;
+    let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
+    opts.insert("enable_disable", Value::Str("enabled".into()));
+    opts.insert("repo_attrs", Value::from(REPO_LIST_ATTRS.to_vec()));
+    opts.insert("interactive", Value::Bool(false));
+    let raw: Vec<HashMap<String, OwnedValue>> = repo_proxy
+        .call("list", &(opts,))
+        .map_err(|e| format!("Repo.list failed: {e}"))?;
+    Ok(raw.iter().map(parse_repo_dict).collect())
+}
+
+fn query_obsoleting_upgrades(
+    conn: &Connection,
+    session_path: &str,
+    rpm_proxy: &Proxy<'_>,
+    existing_upgrades: &[DnfRpmRecord],
+    on_line: &mut dyn FnMut(String),
+) -> Vec<DnfRpmRecord> {
+    if let Err(e) = rpm_proxy.call::<_, _, ()>("upgrade", &(Vec::<&str>::new(), non_interactive_options())) {
+        on_line(format!("Obsoleting package probe skipped: Rpm.upgrade failed: {e}"));
+        return Vec::new();
+    }
+    let goal_proxy = match Proxy::new(conn, DNF_DEST, session_path, GOAL_IFACE) {
+        Ok(p) => p,
+        Err(e) => {
+            on_line(format!("Obsoleting package probe skipped: Goal proxy failed: {e}"));
+            return Vec::new();
+        }
+    };
+    let resolve_res: Result<(Vec<ResolveItem>, u32), _> =
+        goal_proxy.call("resolve", &(resolve_options(),));
+    let _ = goal_proxy.call::<_, _, ()>("reset", &());
+
+    let (items, result_code) = match resolve_res {
+        Ok(pair) => pair,
+        Err(e) => {
+            on_line(format!("Obsoleting package probe skipped: Goal.resolve failed: {e}"));
+            return Vec::new();
+        }
+    };
+    if result_code == 2 {
+        on_line("Obsoleting package probe skipped: transaction resolution conflict".into());
+        return Vec::new();
+    }
+
+    let parsed: Vec<GoalResolvedPackage> = items.iter().map(parse_goal_resolve_item).collect();
+    let mut obsoleting = extract_obsoleting_upgrades(&parsed, existing_upgrades);
+    if obsoleting.is_empty() {
+        return obsoleting;
+    }
+
+    let mut names: Vec<String> = obsoleting.iter().map(|r| r.name.clone()).collect();
+    names.sort();
+    names.dedup();
+    if let Ok(avail) = query_rpm_records(rpm_proxy, "available", &names) {
+        let mut by_key: HashMap<(String, String, String), &DnfRpmRecord> = HashMap::new();
+        for rec in &avail {
+            by_key.insert(
+                (rec.name.clone(), rec.arch.clone(), rec.display_evr()),
+                rec,
+            );
+        }
+        for rec in &mut obsoleting {
+            if let Some(meta) = by_key.get(&(rec.name.clone(), rec.arch.clone(), rec.display_evr())) {
+                if meta.summary.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                    rec.summary = meta.summary.clone();
+                }
+                if rec.download_size.is_none() {
+                    rec.download_size = meta.download_size;
+                }
+                if rec.install_size.is_none() {
+                    rec.install_size = meta.install_size;
+                }
+            }
+        }
+    }
+    obsoleting
+}
+
 /// Zero-password update check over `org.rpm.dnf.v0`.
 pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
     let conn = match Connection::system() {
         Ok(c) => c,
         Err(e) => return NativeOutcome::Unavailable(format!("System D-Bus unavailable: {e}")),
     };
-    let guard = match SessionGuard::open(&conn) {
-        Ok(g) => g,
-        Err(NativeOutcome::Unavailable(r)) => return NativeOutcome::Unavailable(r),
-        Err(NativeOutcome::Handled(Err(e))) => return NativeOutcome::Handled(Err(e)),
-        Err(NativeOutcome::Handled(Ok(()))) => unreachable!(),
-    };
 
-    let base_proxy = match Proxy::new(&conn, DNF_DEST, guard.path_str(), BASE_IFACE) {
-        Ok(p) => p,
-        Err(e) => return NativeOutcome::Handled(Err(format!("Base proxy failed: {e}"))),
-    };
-    on_line("Loading repository metadata via dnf5daemon…".into());
-    match base_proxy.call::<_, _, bool>("read_all_repos", &()) {
-        Ok(true) => {}
-        Ok(false) => {
-            return NativeOutcome::Handled(Err("dnf5daemon Base.read_all_repos returned false".into()));
+    let mut active_guard: Option<SessionGuard<'_>> = None;
+    for attempt in 0..2 {
+        let scan_started = unix_now_secs();
+        let guard = match SessionGuard::open(&conn) {
+            Ok(g) => g,
+            Err(NativeOutcome::Unavailable(r)) => return NativeOutcome::Unavailable(r),
+            Err(NativeOutcome::Handled(Err(e))) => return NativeOutcome::Handled(Err(e)),
+            Err(NativeOutcome::Handled(Ok(()))) => unreachable!(),
+        };
+
+        if attempt == 0 {
+            on_line("Refreshing repository metadata via dnf5daemon…".into());
         }
-        Err(e) if is_dbus_unavailable(&e) => return NativeOutcome::Unavailable(e.to_string()),
-        Err(e) => {
-            return NativeOutcome::Handled(Err(format!("Base.read_all_repos failed: {e}")));
+        {
+            let base_proxy = match Proxy::new(&conn, DNF_DEST, guard.path_str(), BASE_IFACE) {
+                Ok(p) => p,
+                Err(e) => return NativeOutcome::Handled(Err(format!("Base proxy failed: {e}"))),
+            };
+            if let Err(early) = expire_repo_cache(&base_proxy, on_line) {
+                return early;
+            }
         }
+
+        let refreshed_ids = match read_all_repos_tracking_downloads(&conn, guard.path_str()) {
+            Ok(ids) => ids,
+            Err(ReadReposError::Unavailable(r)) => return NativeOutcome::Unavailable(r),
+            Err(ReadReposError::Failed(msg)) => {
+                if attempt == 0 {
+                    on_line(format!(
+                        "Repository metadata refresh interrupted ({msg}); retrying…"
+                    ));
+                    drop(guard);
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                return NativeOutcome::Handled(Err(msg));
+            }
+        };
+
+        if let Ok(repos) = query_enabled_repos(&conn, guard.path_str()) {
+            let raced = find_raced_remote_repos(&repos, &refreshed_ids, scan_started);
+            if !raced.is_empty() {
+                if attempt == 0 {
+                    on_line(format!(
+                        "Detected concurrent refresh race on {} repo(s) ({}); retrying once…",
+                        raced.len(),
+                        raced.join(", ")
+                    ));
+                    drop(guard);
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                on_line(format!(
+                    "Warning: {} repo(s) may reflect another concurrent refresh ({})",
+                    raced.len(),
+                    raced.join(", ")
+                ));
+            }
+        }
+
+        active_guard = Some(guard);
+        break;
     }
+
+    let Some(guard) = active_guard else {
+        return NativeOutcome::Handled(Err("Failed to establish verified dnf5daemon session".into()));
+    };
 
     let rpm_proxy = match Proxy::new(&conn, DNF_DEST, guard.path_str(), RPM_IFACE) {
         Ok(p) => p,
         Err(e) => return NativeOutcome::Handled(Err(format!("Rpm proxy failed: {e}"))),
     };
 
-    let upgrades = match query_rpm_records(&rpm_proxy, "upgrades", &[]) {
+    let mut upgrades = match query_rpm_records(&rpm_proxy, "upgrades", &[]) {
         Ok(u) => u,
         Err(e) => return NativeOutcome::Handled(Err(e)),
     };
+
+    let obsoleting = query_obsoleting_upgrades(&conn, guard.path_str(), &rpm_proxy, &upgrades, on_line);
+    if !obsoleting.is_empty() {
+        on_line(format!(
+            "Found {} obsoleting replacement package(s)",
+            obsoleting.len()
+        ));
+        upgrades.extend(obsoleting);
+    }
+
     if upgrades.is_empty() {
         on_line("0 system package updates via dnf5daemon".into());
         return NativeOutcome::Handled(Ok(Vec::new()));
@@ -1378,13 +1857,7 @@ fn query_rpm_records(
     scope: &str,
     patterns: &[String],
 ) -> Result<Vec<DnfRpmRecord>, String> {
-    let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
-    opts.insert("scope", Value::Str(scope.into()));
-    opts.insert("package_attrs", Value::from(LIST_PACKAGE_ATTRS.to_vec()));
-    if !patterns.is_empty() {
-        let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
-        opts.insert("patterns", Value::from(refs));
-    }
+    let opts = list_rpm_options(scope, patterns);
 
     match query_rpm_list_fd(rpm_proxy, &opts) {
         Ok(recs) => Ok(recs),
@@ -1560,26 +2033,47 @@ pub fn apply_updates(
         Ok(p) => p,
         Err(e) => return NativeOutcome::Handled(Err(format!("Rpm proxy failed: {e}"))),
     };
-    let empty_opts: HashMap<&str, Value<'_>> = HashMap::new();
-    let spec_refs: Vec<&str> = specs.iter().map(String::as_str).collect();
-    if let Err(e) = rpm_proxy.call::<_, _, ()>("upgrade", &(spec_refs, empty_opts)) {
-        if is_dbus_unavailable(&e) {
-            return NativeOutcome::Unavailable(e.to_string());
+    let mut pattern_names: Vec<String> = specs
+        .iter()
+        .map(|s| spec_package_name(s).to_string())
+        .collect();
+    pattern_names.sort();
+    pattern_names.dedup();
+    let (upgrade_specs, install_specs) = match query_rpm_records(&rpm_proxy, "installed", &pattern_names) {
+        Ok(recs) => {
+            let installed_names: HashSet<String> = recs.into_iter().map(|r| r.name).collect();
+            partition_upgrade_and_install_specs(&specs, &installed_names)
         }
-        return NativeOutcome::Handled(Err(format!("Rpm.upgrade failed: {e}")));
+        Err(_) => (specs.clone(), Vec::new()),
+    };
+    let empty_opts: HashMap<&str, Value<'_>> = HashMap::new();
+    if !upgrade_specs.is_empty() {
+        let upg_refs: Vec<&str> = upgrade_specs.iter().map(String::as_str).collect();
+        if let Err(e) = rpm_proxy.call::<_, _, ()>("upgrade", &(upg_refs, empty_opts.clone())) {
+            if is_dbus_unavailable(&e) {
+                return NativeOutcome::Unavailable(e.to_string());
+            }
+            return NativeOutcome::Handled(Err(format!("Rpm.upgrade failed: {e}")));
+        }
+    }
+    if !install_specs.is_empty() {
+        on_line(format!(
+            "Queueing {} obsoleting replacement package(s) via Rpm.install…",
+            install_specs.len()
+        ));
+        let inst_refs: Vec<&str> = install_specs.iter().map(String::as_str).collect();
+        if let Err(e) = rpm_proxy.call::<_, _, ()>("install", &(inst_refs, empty_opts)) {
+            if is_dbus_unavailable(&e) {
+                return NativeOutcome::Unavailable(e.to_string());
+            }
+            return NativeOutcome::Handled(Err(format!("Rpm.install failed: {e}")));
+        }
     }
 
     let goal_proxy = match Proxy::new(&conn, DNF_DEST, session_path.as_str(), GOAL_IFACE) {
         Ok(p) => p,
         Err(e) => return NativeOutcome::Handled(Err(format!("Goal proxy failed: {e}"))),
     };
-    type ResolveItem = (
-        String,
-        String,
-        String,
-        HashMap<String, OwnedValue>,
-        HashMap<String, OwnedValue>,
-    );
     on_line("Resolving transaction dependencies…".into());
     let (items, resolve_result): (Vec<ResolveItem>, u32) =
         match goal_proxy.call("resolve", &(resolve_options(),)) {
@@ -2097,10 +2591,42 @@ pub fn parse_rpm_dict(dict: &HashMap<String, OwnedValue>) -> DnfRpmRecord {
             .get("repo_id")
             .and_then(value_as_string)
             .unwrap_or_default(),
-        download_size: dict.get("download_size").and_then(value_as_u64),
+        download_size: dict
+            .get("download_size")
+            .or_else(|| dict.get("package_size"))
+            .and_then(value_as_u64),
         install_size: dict.get("install_size").and_then(value_as_u64),
         summary: dict.get("summary").and_then(value_as_string),
         evr: dict.get("evr").and_then(value_as_string).unwrap_or_default(),
+    }
+}
+
+/// Parse a repository dictionary returned by `org.rpm.dnf.v0.rpm.Repo.list`.
+pub fn parse_repo_dict(dict: &HashMap<String, OwnedValue>) -> DnfRepoInfo {
+    DnfRepoInfo {
+        id: dict.get("id").and_then(value_as_string).unwrap_or_default(),
+        enabled: dict.get("enabled").and_then(value_as_bool).unwrap_or(true),
+        baseurl: dict.get("baseurl").map(value_as_string_list).unwrap_or_default(),
+        metalink: dict.get("metalink").and_then(value_as_string),
+        mirrorlist: dict.get("mirrorlist").and_then(value_as_string),
+        metadata_expire: dict.get("metadata_expire").and_then(value_as_i64),
+        cache_updated: dict.get("cache_updated").and_then(value_as_i64),
+        timestamp: dict.get("timestamp").and_then(value_as_i64),
+    }
+}
+
+/// Parse one tuple from `org.rpm.dnf.v0.Goal.resolve`.
+pub fn parse_goal_resolve_item(item: &ResolveItem) -> GoalResolvedPackage {
+    let (object_type, action, _reason, txn_attrs, obj_dict) = item;
+    let replaces = txn_attrs
+        .get("replaces")
+        .map(value_as_replaces_ids)
+        .unwrap_or_default();
+    GoalResolvedPackage {
+        object_type: object_type.clone(),
+        action: action.clone(),
+        replaces,
+        record: parse_rpm_dict(obj_dict),
     }
 }
 
@@ -2254,6 +2780,48 @@ fn value_as_string(v: &OwnedValue) -> Option<String> {
         Value::Str(s) => Some(s.to_string()),
         Value::ObjectPath(p) => Some(p.to_string()),
         _ => None,
+    }
+}
+
+fn value_as_bool(v: &OwnedValue) -> Option<bool> {
+    match &**v {
+        Value::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+fn value_as_string_list(v: &OwnedValue) -> Vec<String> {
+    match &**v {
+        Value::Str(s) => vec![s.to_string()],
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(|item| match item {
+                Value::Str(s) => Some(s.to_string()),
+                Value::ObjectPath(p) => Some(p.to_string()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn value_as_replaces_ids(v: &OwnedValue) -> Vec<String> {
+    match &**v {
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(|item| match item {
+                Value::Str(s) => Some(s.to_string()),
+                Value::I16(n) => Some(n.to_string()),
+                Value::I32(n) => Some(n.to_string()),
+                Value::I64(n) => Some(n.to_string()),
+                Value::U8(n) => Some(n.to_string()),
+                Value::U16(n) => Some(n.to_string()),
+                Value::U32(n) => Some(n.to_string()),
+                Value::U64(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -2628,6 +3196,167 @@ mod tests {
         assert!(line.contains("pkg8.x86_64"), "{line}");
         assert!(!line.contains("pkg9.x86_64"), "{line}");
         assert!(line.ends_with("… (+2 more)"), "{line}");
+    }
+
+    #[test]
+    fn expire_cache_and_list_rpm_options_enforce_fresh_latest_results() {
+        let expire = expire_cache_options();
+        assert_eq!(expire.get("interactive"), Some(&Value::Bool(false)));
+
+        let patterns = vec!["bash".to_string()];
+        let upg_opts = list_rpm_options("upgrades", &[]);
+        assert_eq!(upg_opts.get("scope"), Some(&Value::Str("upgrades".into())));
+        assert_eq!(upg_opts.get("latest-limit"), Some(&Value::I32(1)));
+        assert!(!upg_opts.contains_key("patterns"));
+
+        let inst_opts = list_rpm_options("installed", &patterns);
+        assert_eq!(inst_opts.get("scope"), Some(&Value::Str("installed".into())));
+        assert!(!inst_opts.contains_key("latest-limit"));
+        assert!(inst_opts.contains_key("patterns"));
+    }
+
+    #[test]
+    fn extract_repo_download_id_and_raced_detection_cover_partial_and_full_races() {
+        assert_eq!(extract_repo_download_id("repo:updates"), Some("updates"));
+        assert_eq!(extract_repo_download_id("package:foo.rpm"), None);
+        assert_eq!(extract_repo_download_id("repo:  "), None);
+
+        let repos = vec![
+            DnfRepoInfo {
+                id: "updates".into(),
+                enabled: true,
+                metalink: Some("https://mirrors.fedoraproject.org/metalink?repo=updates".into()),
+                metadata_expire: Some(21_600),
+                cache_updated: Some(1_796_000_000),
+                ..Default::default()
+            },
+            DnfRepoInfo {
+                id: "brave-browser".into(),
+                enabled: true,
+                baseurl: vec!["https://brave-browser-rpm-release.s3.brave.com/x86_64".into()],
+                metadata_expire: Some(172_800),
+                cache_updated: Some(1_796_000_000),
+                ..Default::default()
+            },
+            DnfRepoInfo {
+                id: "local-repo".into(),
+                enabled: true,
+                baseurl: vec!["file:///var/local/repo".into()],
+                metadata_expire: Some(21_600),
+                cache_updated: Some(1_796_000_000),
+                ..Default::default()
+            },
+            DnfRepoInfo {
+                id: "pinned-repo".into(),
+                enabled: true,
+                baseurl: vec!["https://example.invalid/repo".into()],
+                metadata_expire: Some(-1),
+                cache_updated: Some(1_796_000_000),
+                ..Default::default()
+            },
+        ];
+
+        // Normal run: both expirable remote repos downloaded.
+        let both: HashSet<String> = ["updates".into(), "brave-browser".into()].into_iter().collect();
+        assert!(find_raced_remote_repos(&repos, &both, 1_796_000_000).is_empty());
+
+        // Scan 2 race: brave refreshed, `updates` skipped via concurrent clone_root_metadata.
+        let only_brave: HashSet<String> = ["brave-browser".into()].into_iter().collect();
+        assert_eq!(
+            find_raced_remote_repos(&repos, &only_brave, 1_796_000_000),
+            vec!["updates"]
+        );
+
+        // Scan 1 race: all remote repos skipped download yet show fresh cache_updated near scan start.
+        let empty = HashSet::new();
+        assert_eq!(
+            find_raced_remote_repos(&repos, &empty, 1_796_000_001),
+            vec!["brave-browser", "updates"]
+        );
+
+        // Old cache_updated without any downloads shouldn't trigger false-positive retries.
+        assert!(find_raced_remote_repos(&repos, &empty, 1_796_000_120).is_empty());
+    }
+
+    #[test]
+    fn extract_obsoleting_upgrades_and_partition_apply_specs() {
+        let existing_upgrades = vec![DnfRpmRecord {
+            id: Some(101),
+            name: "openssl".into(),
+            arch: "x86_64".into(),
+            repo_id: "updates".into(),
+            evr: "3.2.2-3.fc44".into(),
+            ..Default::default()
+        }];
+        let goal_items = vec![
+            GoalResolvedPackage {
+                object_type: "Package".into(),
+                action: "Upgrade".into(),
+                replaces: vec!["50".into()],
+                record: DnfRpmRecord {
+                    id: Some(101),
+                    name: "openssl".into(),
+                    arch: "x86_64".into(),
+                    repo_id: "updates".into(),
+                    evr: "3.2.2-3.fc44".into(),
+                    ..Default::default()
+                },
+            },
+            GoalResolvedPackage {
+                object_type: "Package".into(),
+                action: "Install".into(),
+                replaces: vec!["77".into()],
+                record: DnfRpmRecord {
+                    id: Some(102),
+                    name: "foo-ng".into(),
+                    arch: "x86_64".into(),
+                    repo_id: "updates".into(),
+                    evr: "2.0.0-1.fc44".into(),
+                    ..Default::default()
+                },
+            },
+            GoalResolvedPackage {
+                object_type: "Package".into(),
+                action: "Install".into(),
+                replaces: Vec::new(), // Plain new dep, not an obsolete replacement.
+                record: DnfRpmRecord {
+                    id: Some(103),
+                    name: "kernel-core".into(),
+                    arch: "x86_64".into(),
+                    repo_id: "updates".into(),
+                    evr: "7.3.6-200.fc44".into(),
+                    ..Default::default()
+                },
+            },
+            GoalResolvedPackage {
+                object_type: "Package".into(),
+                action: "Replaced".into(),
+                replaces: Vec::new(),
+                record: DnfRpmRecord {
+                    id: Some(77),
+                    name: "foo-legacy".into(),
+                    arch: "x86_64".into(),
+                    repo_id: "@System".into(),
+                    evr: "1.9.0-1.fc44".into(),
+                    ..Default::default()
+                },
+            },
+        ];
+
+        let obsoleting = extract_obsoleting_upgrades(&goal_items, &existing_upgrades);
+        assert_eq!(obsoleting.len(), 1);
+        assert_eq!(obsoleting[0].name, "foo-ng");
+        assert_eq!(obsoleting[0].summary.as_deref(), Some("Replaces foo-legacy"));
+
+        let specs = vec![
+            "openssl.x86_64".to_string(),
+            "python3.14.x86_64".to_string(),
+            "foo-ng.x86_64".to_string(),
+        ];
+        let installed: HashSet<String> = ["openssl".into(), "python3.14".into()].into_iter().collect();
+        let (upg, inst) = partition_upgrade_and_install_specs(&specs, &installed);
+        assert_eq!(upg, vec!["openssl.x86_64", "python3.14.x86_64"]);
+        assert_eq!(inst, vec!["foo-ng.x86_64"]);
     }
 
     #[test]

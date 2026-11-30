@@ -2110,7 +2110,7 @@ fn run_mise_check<R: OrchestratorRuntime>(
         runtime,
         mise_bin,
         &["outdated", "--json"],
-        &[("MISE_YES", "1")],
+        mise::CHECK_ENV,
         &work_cancel,
         "mise",
     )?;
@@ -2275,7 +2275,7 @@ fn run_mise_apply<R: OrchestratorRuntime>(
         runtime,
         &bin,
         &args,
-        &[("MISE_YES", "1")],
+        mise::APPLY_ENV,
         Some(&work_cancel),
         tag,
         UpdateSource::Mise,

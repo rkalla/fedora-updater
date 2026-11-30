@@ -4572,6 +4572,14 @@ fn toolchains_check_selective_apply_and_zero_helper_isolation() {
     let env_calls = rt.local_env_calls();
     assert!(env_calls.iter().any(|(bin, args, envs)| {
         bin == mise_bin
+            && args == &["outdated", "--json"]
+            && envs.iter().any(|(k, v)| k == "MISE_YES" && v == "1")
+            && envs
+                .iter()
+                .any(|(k, v)| k == "MISE_FETCH_REMOTE_VERSIONS_CACHE" && v == "0")
+    }));
+    assert!(env_calls.iter().any(|(bin, args, envs)| {
+        bin == mise_bin
             && args == &["upgrade", "node", "ubi:jdx/usage"]
             && envs.iter().any(|(k, v)| k == "MISE_YES" && v == "1")
     }));
