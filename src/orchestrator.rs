@@ -1011,6 +1011,11 @@ pub fn run_check_all_with_config<R: OrchestratorRuntime>(
     cancel
 }
 
+/// Opening Activity Log banner identifying the running Fedora Updater version and operation.
+pub fn format_run_banner(operation: &str) -> String {
+    format!("── Fedora Updater v{} · {operation} ──", crate::APP_VERSION)
+}
+
 /// Synchronously run the full check pipeline against `runtime`.
 pub fn execute_check_all<R: OrchestratorRuntime>(
     tx: &Sender<WorkerMsg>,
@@ -1065,6 +1070,7 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         session_ensured = true;
     }
     ch.send(WorkerMsg::SessionStarted);
+    ch.line("orchestrator", format_run_banner("Checking for updates"));
 
     let mut all = Vec::new();
     let mut soft_errors = Vec::new();
@@ -2442,6 +2448,13 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         return;
     }
     ch.send(WorkerMsg::SessionStarted);
+    let op_label = match mode {
+        ApplyMode::Live => "Applying updates",
+        ApplyMode::LiveAndReboot => "Applying updates (reboot after)",
+        ApplyMode::OfflineOnReboot => "Scheduling offline updates",
+        ApplyMode::DownloadOnly => "Downloading updates",
+    };
+    ch.line("orchestrator", format_run_banner(op_label));
 
     let mut overall_reboot = false;
 

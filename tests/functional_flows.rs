@@ -48,6 +48,7 @@ use fedora_updater::orchestrator::{
     apply_skips_helper_auth_ui, can_skip_apply_auth_ui, can_skip_check_auth_ui,
     check_requires_helper_auth, execute_apply_all, execute_apply_all_with_mode,
     execute_apply_all_with_mode_and_config, execute_check_all, execute_check_all_with_config,
+    format_run_banner,
     execute_load_history, execute_systemctl_reboot, run_apply_all_with, run_check_all_with,
     run_systemctl_reboot_with, session_started_event, SourceConfig, WorkCancel, WorkerMsg,
     REBOOT_FAILED_TITLE, REBOOT_SPAWN_FAILED_TITLE,
@@ -5088,4 +5089,65 @@ fn custom_hooks_check_apply_cancel_and_never_touch_privileged_helper() {
     assert_eq!(rt_cancel.ensure_session_calls(), 0);
     assert!(rt_cancel.helper_calls().is_empty());
     assert!(matches!(h_cancel.state.phase, Phase::Running(_)));
+}
+
+#[test]
+fn activity_log_emits_version_banner_at_start_of_check_and_apply_runs() {
+    let rt = FakeRuntime::new();
+    push_happy_four_source_check(&rt);
+
+    let mut h_check = FlowHarness::default();
+    h_check.run_check(&rt, false);
+
+    let first_check_line = h_check
+        .console
+        .lines()
+        .next()
+        .expect("check console has opening banner");
+    assert_eq!(
+        first_check_line,
+        format!("[orchestrator] {}", format_run_banner("Checking for updates"))
+    );
+    assert!(
+        first_check_line.contains(fedora_updater::APP_VERSION),
+        "banner must include app version: {first_check_line}"
+    );
+
+    let sample_pkg = Package::new_dnf("bash", "x86_64", "5.2-2.fc44", "updates");
+
+    for (mode, expected_op) in [
+        (ApplyMode::Live, "Applying updates"),
+        (ApplyMode::LiveAndReboot, "Applying updates (reboot after)"),
+        (ApplyMode::OfflineOnReboot, "Scheduling offline updates"),
+        (ApplyMode::DownloadOnly, "Downloading updates"),
+    ] {
+        let rt_apply = FakeRuntime::new();
+        rt_apply.set_dnf_dbus_available(true);
+        rt_apply.push_dnf_dbus_apply(DnfDbusApplyStep {
+            lines: vec!["Complete!".into()],
+            draws: vec![],
+            hints: vec![],
+            throughput: vec![],
+            on_start: None,
+            outcome: NativeOutcome::Handled(Ok(DnfApplyOutcome {
+                needs_reboot: mode == ApplyMode::OfflineOnReboot,
+                offline_scheduled: mode == ApplyMode::OfflineOnReboot,
+                download_only: mode == ApplyMode::DownloadOnly,
+                cancelled: false,
+            })),
+        });
+        let mut h_apply = FlowHarness::ready(vec![sample_pkg.clone()]);
+        h_apply.run_apply_mode(&rt_apply, vec![sample_pkg.id.clone()], mode);
+
+        let first_apply_line = h_apply
+            .console
+            .lines()
+            .next()
+            .expect("apply console has opening banner");
+        assert_eq!(
+            first_apply_line,
+            format!("[orchestrator] {}", format_run_banner(expected_op)),
+            "mode={mode:?}"
+        );
+    }
 }

@@ -17,7 +17,7 @@ use fedora_updater::presenter::{
 pub(super) fn present_about(parent: &impl IsA<gtk::Widget>) {
     let dialog = libadwaita::AboutDialog::new();
     dialog.set_application_name(ABOUT_NAME);
-    dialog.set_version(env!("CARGO_PKG_VERSION"));
+    dialog.set_version(fedora_updater::APP_VERSION);
     dialog.set_comments(ABOUT_COMMENTS);
     dialog.present(Some(parent));
 }

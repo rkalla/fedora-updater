@@ -429,3 +429,30 @@ done
     close_session();
     assert!(!session_is_alive());
 }
+
+#[test]
+fn cli_version_and_help_flags_work_without_gui() {
+    for flag in ["--version", "-V"] {
+        let _guard = FORK_WRITE_LOCK.read().unwrap();
+        let out = Command::new(updater_bin())
+            .arg(flag)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run fedora-updater version flag");
+        assert!(out.status.success(), "{flag} failed: {:?}", out.status);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stdout.trim(), fedora_updater::cli_version_line(), "{flag}");
+        assert!(stderr.is_empty(), "{flag} stderr should be empty: {stderr:?}");
+    }
+
+    let _guard = FORK_WRITE_LOCK.read().unwrap();
+    let help = Command::new(updater_bin())
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run fedora-updater --help");
+    assert!(help.status.success());
+    let stderr = String::from_utf8_lossy(&help.stderr);
+    assert!(stderr.contains("--version"), "help missing --version: {stderr:?}");
+}

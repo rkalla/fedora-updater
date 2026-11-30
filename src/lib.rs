@@ -19,3 +19,11 @@ pub mod state;
 pub use console::{ConsoleBuffer, ConsoleDelta};
 pub use model::*;
 pub use state::{phase_name, reduce, AppState, Event, Phase, RunningState, TransitionError};
+
+/// Application version from `Cargo.toml` (`CARGO_PKG_VERSION`).
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Formatted single-line version string for `--version` / `-V`.
+pub fn cli_version_line() -> String {
+    format!("fedora-updater {APP_VERSION}")
+}

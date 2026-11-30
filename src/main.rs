@@ -13,6 +13,9 @@ fn main() {
             // Privileged protocol mode — no GTK.
             fedora_updater::helper_mode::run();
         }
+        Some("-V") | Some("--version") => {
+            println!("{}", fedora_updater::cli_version_line());
+        }
         Some("-h") | Some("--help") => {
             print_help();
         }
@@ -31,9 +34,10 @@ fn print_help() {
 Fedora Updater — desktop updates via dnf / flatpak / fwupd
 
 Usage:
-  fedora-updater           Launch the GUI
-  fedora-updater --helper  Privileged helper mode (used via pkexec; not for manual use)
-  fedora-updater --help    Show this help
+  fedora-updater            Launch the GUI
+  fedora-updater --helper   Privileged helper mode (used via pkexec; not for manual use)
+  fedora-updater --version  Show version and exit
+  fedora-updater --help     Show this help
 "
     );
 }

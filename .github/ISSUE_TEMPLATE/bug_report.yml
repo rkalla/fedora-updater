@@ -45,6 +45,15 @@ body:
       description: What did you expect to happen instead?
 
   - type: input
+    id: app_version
+    attributes:
+      label: Fedora Updater version
+      description: Output of `fedora-updater --version`, the About dialog version, or git commit (`git rev-parse --short HEAD`).
+      placeholder: fedora-updater 0.6.0
+    validations:
+      required: true
+
+  - type: input
     id: fedora_version
     attributes:
       label: Fedora version
