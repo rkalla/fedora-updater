@@ -1,0 +1,4 @@
+# Classify RPM spec files explicitly so GitHub Linguist does not mistake
+# packaging/fedora-updater.spec (which embeds an inline python3 icon-resize
+# snippet) for a Python PyInstaller .spec file and trigger CodeQL Python scans.
+*.spec linguist-language=RPM-Spec
