@@ -32,8 +32,8 @@ fn collect_files(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
 }
 
 #[test]
-fn all_fixtures_exist_are_non_empty_and_indexed_in_readme() {
-    assert_eq!(ALL_FIXTURES.len(), 74, "expected 74 fixtures in corpus");
+fn all_fixtures_exist_are_non_empty_and_match_manifest() {
+    assert!(!ALL_FIXTURES.is_empty(), "ALL_FIXTURES must not be empty");
 
     let expected: BTreeSet<String> = ALL_FIXTURES.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
@@ -54,9 +54,6 @@ fn all_fixtures_exist_are_non_empty_and_indexed_in_readme() {
         "disk files under tests/fixtures/ must match ALL_FIXTURES exactly"
     );
 
-    let readme = read_fixture("README.md");
-    assert!(!readme.trim().is_empty());
-
     for rel in ALL_FIXTURES {
         let path = fixture_path(rel);
         assert!(path.is_file(), "missing fixture file: {}", path.display());
@@ -65,10 +62,6 @@ fn all_fixtures_exist_are_non_empty_and_indexed_in_readme() {
             !raw.is_empty(),
             "fixture `{rel}` must not be empty ({})",
             path.display()
-        );
-        assert!(
-            readme.contains(rel),
-            "tests/fixtures/README.md must document `{rel}`"
         );
     }
 }

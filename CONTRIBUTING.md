@@ -54,12 +54,7 @@ Opt-in live-host tests that hit real `/usr/bin/dnf` or host D-Bus services are a
 
 ## Architectural & Security Invariants
 
-Please preserve these core invariants when submitting changes:
-
-1. **Zero-password D-Bus checks & history:** `dnf5daemon-server` sessions in [`src/backend/dnf_dbus.rs`](src/backend/dnf_dbus.rs) must call `SessionManager.open_session` with an empty option map (`{}`) so `org.rpm.dnf.v0.base.Config.override` (`auth_admin`) never prompts during update discovery or history queries.
-2. **Strict `--helper` allowlist:** [`HelperCommand::argv()`](src/helper_protocol.rs) in [`src/helper_protocol.rs`](src/helper_protocol.rs) permits only fixed, hardcoded `/usr/bin/dnf` and `/usr/bin/fwupdmgr` argument lists with zero environment-variable overrides in `--helper` mode.
-3. **Single portable binary & zero external runtime deps:** Keep `tokio` out of `Cargo.toml` (use GLib/GTK main-loop channels and small blocking OS threads/zbus blocking proxies), and keep UI preferences in standalone XDG JSON (`$XDG_CONFIG_HOME/fedora-updater/ui.json`, no GSettings schemas).
-4. **Offline deterministic tests:** Keep `cargo test` 100% offline using the checked-in [`tests/fixtures/`](tests/fixtures/README.md) corpus and `OrchestratorRuntime` / pipe harnesses. Mark any new live-system probe with `#[ignore]`.
+Please preserve the core invariants documented in [`AGENTS.md`](AGENTS.md#non-negotiable-invariants) (zero-password D-Bus checks/history, strict `--helper` command allowlist, single portable binary without `tokio` or GSettings, 100% offline deterministic `cargo test`, and the 80/20 built-in toolchain vs. Custom Hook boundary).
 
 ## Opening a Pull Request
 

@@ -171,13 +171,13 @@ export FEDORA_UPDATER_HELPER=/path/to/fedora-updater
 
 ## Development & Testing
 
-The test suite runs completely offline in under a second (**367 offline tests + 6 opt-in live-host tests**) across four tiers backed by a **74-file** deterministic fixture corpus under [`tests/fixtures/`](tests/fixtures/README.md):
+The test suite runs completely offline in under a second across four tiers backed by a deterministic fixture corpus under [`tests/fixtures/`](tests/fixtures/README.md) (plus opt-in `#[ignore]` live-host tests):
 
 ```bash
 # Fast offline unit, functional, and pipe-based E2E suite
 cargo test
 
-# 30 headless GTK4/Libadwaita widget, row, window, and dialog E2E tests (uses gtk4-broadwayd)
+# Headless GTK4/Libadwaita widget, row, window, and dialog E2E tests (uses gtk4-broadwayd)
 ./scripts/test-ui-headless.sh
 
 # Strict lint check
