@@ -122,7 +122,7 @@ pub(super) fn build_report_issue_dialog(diagnostics: &str) -> ReportIssueDialogH
 
     let diag_group = libadwaita::PreferencesGroup::builder()
         .title("System and App Information")
-        .description("Includes version, OS, desktop session, backends, and enabled sources — no personal paths or hook commands.")
+        .description("Includes version, OS, desktop session, backends, enabled sources, and recent run summaries — no personal paths or hook commands.")
         .header_suffix(&copy_diagnostics_btn)
         .build();
 

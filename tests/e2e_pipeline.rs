@@ -102,7 +102,7 @@ impl PipelineHarness {
                 self.deltas.push(d);
                 self.draw_count += 1;
             }
-            WorkerMsg::Throughput { .. } => {}
+            WorkerMsg::Throughput { .. } | WorkerMsg::RunLogRecorded(_) => {}
             WorkerMsg::Event(ev) => self.dispatch(ev),
         }
     }

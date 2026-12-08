@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::Sender;
 
@@ -20,6 +20,10 @@ use crate::privilege::{
     close_session, kill_recorded_local_command, run_cancellable_local_command,
     run_cancellable_local_command_env, run_local_command, session_is_alive, with_session,
     SessionError, SessionEvent,
+};
+use crate::run_log::{
+    sanitize_note, DnfRunMeta, RunKind, RunLogEntry, SourceRunStatus, SourceRunSummary,
+    RUN_LOG_SCHEMA_VERSION,
 };
 use crate::state::Event as StateEvent;
 
@@ -418,6 +422,7 @@ pub enum WorkerMsg {
         downloaded_bytes: u64,
         total_bytes: u64,
     },
+    RunLogRecorded(RunLogEntry),
     Event(StateEvent),
 }
 
@@ -661,6 +666,22 @@ pub trait OrchestratorRuntime: Send + 'static {
     fn check_dnf_dbus(&self, _on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
         NativeOutcome::Unavailable("dnf5daemon D-Bus unavailable in test runtime".into())
     }
+    fn check_dnf_dbus_with_report(
+        &self,
+        on_line: &mut dyn FnMut(String),
+    ) -> NativeOutcome<dnf_dbus::DnfCheckReport> {
+        match self.check_dnf_dbus(on_line) {
+            NativeOutcome::Handled(Ok(packages)) => NativeOutcome::Handled(Ok(
+                dnf_dbus::DnfCheckReport {
+                    packages,
+                    meta: None,
+                    retried: false,
+                },
+            )),
+            NativeOutcome::Handled(Err(e)) => NativeOutcome::Handled(Err(e)),
+            NativeOutcome::Unavailable(r) => NativeOutcome::Unavailable(r),
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     fn apply_dnf_dbus(
         &self,
@@ -841,6 +862,13 @@ impl OrchestratorRuntime for SystemRuntime {
 
     fn check_dnf_dbus(&self, on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
         dnf_dbus::check_updates(on_line)
+    }
+
+    fn check_dnf_dbus_with_report(
+        &self,
+        on_line: &mut dyn FnMut(String),
+    ) -> NativeOutcome<dnf_dbus::DnfCheckReport> {
+        dnf_dbus::check_updates_with_report(on_line)
     }
 
     fn apply_dnf_dbus(
@@ -1035,12 +1063,75 @@ pub fn execute_check_all_with_config<R: OrchestratorRuntime>(
     execute_check_all_inner(tx, runtime, CancelCheck::Token(cancel.clone()), config);
 }
 
+fn system_time_to_unix(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn apply_mode_key(mode: ApplyMode) -> &'static str {
+    match mode {
+        ApplyMode::Live => "live",
+        ApplyMode::LiveAndReboot => "live-reboot",
+        ApplyMode::OfflineOnReboot => "offline",
+        ApplyMode::DownloadOnly => "download-only",
+    }
+}
+
+fn summarize_check_source(
+    source: UpdateSource,
+    backend: &str,
+    result: &Result<Vec<Package>, String>,
+    duration_ms: u64,
+    retried: bool,
+    fallback: bool,
+    dnf: Option<DnfRunMeta>,
+) -> SourceRunSummary {
+    match result {
+        Ok(pkgs) => SourceRunSummary {
+            source: source.console_tag().to_string(),
+            backend: backend.to_string(),
+            status: SourceRunStatus::Ok,
+            duration_ms,
+            items: pkgs.len(),
+            security: crate::model::count_security(pkgs),
+            bytes: pkgs.iter().filter_map(|p| p.size_bytes).sum(),
+            retried,
+            fallback,
+            dnf,
+            note: None,
+        },
+        Err(err) => SourceRunSummary {
+            source: source.console_tag().to_string(),
+            backend: backend.to_string(),
+            status: SourceRunStatus::Error,
+            duration_ms,
+            items: 0,
+            security: 0,
+            bytes: 0,
+            retried,
+            fallback,
+            dnf,
+            note: if source == UpdateSource::CustomHook {
+                Some("custom hook check failed".into())
+            } else {
+                sanitize_note(err)
+            },
+        },
+    }
+}
+
 fn execute_check_all_inner<R: OrchestratorRuntime>(
     tx: &Sender<WorkerMsg>,
     runtime: &R,
     cancel: CancelCheck,
     config: &SourceConfig,
 ) {
+    let run_started = Instant::now();
     let ch = WorkChannel { tx, cancel };
     let ostree_booted = runtime.is_ostree_booted();
     if config.all_disabled_for_host(ostree_booted) {
@@ -1059,6 +1150,7 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
     let use_native_dnf = dnf_enabled && runtime.dnf_dbus_available();
     let mut session_ensured = false;
     if dnf_enabled && !use_native_dnf {
+        eprintln!("[fedora-updater] dnf5daemon D-Bus unavailable for check; falling back to dnf CLI helper");
         let started = runtime.ensure_session();
         if !ch.is_current() {
             return;
@@ -1074,6 +1166,7 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
 
     let mut all = Vec::new();
     let mut soft_errors = Vec::new();
+    let mut source_runs: Vec<SourceRunSummary> = Vec::new();
 
     if !ch.is_current() {
         return;
@@ -1081,10 +1174,20 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
 
     // 1) System engine: rpm-ostree (zero-password) on Atomic hosts, DNF on classic hosts.
     if ostree_enabled {
+        let t0 = Instant::now();
         let ostree_res = run_rpm_ostree_check(&ch, runtime);
         if !ch.is_current() {
             return;
         }
+        source_runs.push(summarize_check_source(
+            UpdateSource::RpmOstree,
+            "rpm-ostree",
+            &ostree_res,
+            elapsed_ms(t0),
+            false,
+            false,
+            None,
+        ));
         emit_backend_check(
             &ch,
             UpdateSource::RpmOstree,
@@ -1093,10 +1196,24 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
             &mut soft_errors,
         );
     } else if dnf_enabled {
+        let t0 = Instant::now();
+        let mut dnf_backend = "dnf5daemon";
+        let mut dnf_fallback = false;
+        let mut dnf_retried = false;
+        let mut dnf_meta: Option<DnfRunMeta> = None;
+
         let dnf_res = if use_native_dnf {
-            match runtime.check_dnf_dbus(&mut |l| ch.line("dnf", l)) {
-                NativeOutcome::Handled(res) => res,
-                NativeOutcome::Unavailable(_) => {
+            match runtime.check_dnf_dbus_with_report(&mut |l| ch.line("dnf", l)) {
+                NativeOutcome::Handled(Ok(report)) => {
+                    dnf_meta = report.meta;
+                    dnf_retried = report.retried;
+                    Ok(report.packages)
+                }
+                NativeOutcome::Handled(Err(e)) => Err(e),
+                NativeOutcome::Unavailable(reason) => {
+                    dnf_backend = "dnf-cli";
+                    dnf_fallback = true;
+                    eprintln!("[fedora-updater] dnf5daemon check unavailable ({reason}); falling back to dnf CLI helper");
                     if !session_ensured {
                         match runtime.ensure_session() {
                             Ok(()) => session_ensured = true,
@@ -1118,6 +1235,8 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
                 }
             }
         } else {
+            dnf_backend = "dnf-cli";
+            dnf_fallback = true;
             run_helper_check(&ch, runtime, HelperCommand::CheckDnf, "dnf", |log, code| {
                 let mut pkgs = dnf::parse_check_update(log);
                 if dnf::check_exit_is_hard_error(code, &pkgs) {
@@ -1131,6 +1250,15 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         if !ch.is_current() {
             return;
         }
+        source_runs.push(summarize_check_source(
+            UpdateSource::Dnf,
+            dnf_backend,
+            &dnf_res,
+            elapsed_ms(t0),
+            dnf_retried,
+            dnf_fallback,
+            dnf_meta,
+        ));
         emit_backend_check(&ch, UpdateSource::Dnf, dnf_res, &mut all, &mut soft_errors);
     }
 
@@ -1138,25 +1266,31 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
     // metadata; the update set itself comes from libflatpak below.
     let fp_user_enabled = config.is_enabled(UpdateSource::FlatpakUser);
     let fp_sys_enabled = config.is_enabled(UpdateSource::FlatpakSystem);
+    let mut fp_user_appstream_ms = 0u64;
+    let mut fp_sys_appstream_ms = 0u64;
     if fp_user_enabled {
         if !ch.is_current() {
             return;
         }
+        let t0 = Instant::now();
         let _ = runtime.run_cancellable_local(
             "flatpak",
             &["update", "--user", "--appstream", "--noninteractive"],
             &mut |l| ch.line("flatpak-user", l),
         );
+        fp_user_appstream_ms = elapsed_ms(t0);
     }
     if fp_sys_enabled {
         if !ch.is_current() {
             return;
         }
+        let t0 = Instant::now();
         let _ = runtime.run_cancellable_local(
             "flatpak",
             &["update", "--system", "--appstream", "--noninteractive"],
             &mut |l| ch.line("flatpak-system", l),
         );
+        fp_sys_appstream_ms = elapsed_ms(t0);
     }
 
     // 3–4) Flatpak lists. Same decision as GNOME Software: a ref is included
@@ -1165,11 +1299,21 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         if !ch.is_current() {
             return;
         }
+        let t0 = Instant::now();
         let flatpak_user_res =
             run_flatpak_check(&ch, runtime, true).map_err(|e| format!("flatpak user: {e}"));
         if !ch.is_current() {
             return;
         }
+        source_runs.push(summarize_check_source(
+            UpdateSource::FlatpakUser,
+            "libflatpak",
+            &flatpak_user_res,
+            fp_user_appstream_ms.saturating_add(elapsed_ms(t0)),
+            false,
+            false,
+            None,
+        ));
         emit_backend_check(
             &ch,
             UpdateSource::FlatpakUser,
@@ -1182,11 +1326,21 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         if !ch.is_current() {
             return;
         }
+        let t0 = Instant::now();
         let flatpak_system_res =
             run_flatpak_check(&ch, runtime, false).map_err(|e| format!("flatpak system: {e}"));
         if !ch.is_current() {
             return;
         }
+        source_runs.push(summarize_check_source(
+            UpdateSource::FlatpakSystem,
+            "libflatpak",
+            &flatpak_system_res,
+            fp_sys_appstream_ms.saturating_add(elapsed_ms(t0)),
+            false,
+            false,
+            None,
+        ));
         emit_backend_check(
             &ch,
             UpdateSource::FlatpakSystem,
@@ -1201,12 +1355,22 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         if !ch.is_current() {
             return;
         }
+        let t0 = Instant::now();
         if let NativeOutcome::Handled(ext_res) =
             runtime.check_gnome_extensions(&mut |l| ch.line("gnome-ext", l))
         {
             if !ch.is_current() {
                 return;
             }
+            source_runs.push(summarize_check_source(
+                UpdateSource::GnomeExtensions,
+                "gnome-shell-dbus",
+                &ext_res,
+                elapsed_ms(t0),
+                false,
+                false,
+                None,
+            ));
             emit_backend_check(
                 &ch,
                 UpdateSource::GnomeExtensions,
@@ -1223,10 +1387,20 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
             if !ch.is_current() {
                 return;
             }
+            let t0 = Instant::now();
             let brew_res = run_brew_check(&ch, runtime, &brew_bin, &mut soft_errors);
             if !ch.is_current() {
                 return;
             }
+            source_runs.push(summarize_check_source(
+                UpdateSource::Homebrew,
+                "brew",
+                &brew_res,
+                elapsed_ms(t0),
+                false,
+                false,
+                None,
+            ));
             emit_backend_check(
                 &ch,
                 UpdateSource::Homebrew,
@@ -1238,31 +1412,43 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
     }
 
     // 5b) User-space developer toolchains (rustup, mise) — silent when absent.
-    for (tc_source, tc_res) in [
-        (
-            UpdateSource::Rustup,
-            config
-                .is_enabled(UpdateSource::Rustup)
-                .then(|| path_program(runtime.rustup_binary()))
-                .flatten()
-                .map(|bin| run_rustup_check(&ch, runtime, &bin)),
-        ),
-        (
-            UpdateSource::Mise,
-            config
-                .is_enabled(UpdateSource::Mise)
-                .then(|| path_program(runtime.mise_binary()))
-                .flatten()
-                .map(|bin| run_mise_check(&ch, runtime, &bin)),
-        ),
-    ] {
-        let Some(res) = tc_res else {
-            continue;
-        };
-        if !ch.is_current() {
-            return;
+    if config.is_enabled(UpdateSource::Rustup) {
+        if let Some(bin) = path_program(runtime.rustup_binary()) {
+            let t0 = Instant::now();
+            let res = run_rustup_check(&ch, runtime, &bin);
+            if !ch.is_current() {
+                return;
+            }
+            source_runs.push(summarize_check_source(
+                UpdateSource::Rustup,
+                "rustup",
+                &res,
+                elapsed_ms(t0),
+                false,
+                false,
+                None,
+            ));
+            emit_backend_check(&ch, UpdateSource::Rustup, res, &mut all, &mut soft_errors);
         }
-        emit_backend_check(&ch, tc_source, res, &mut all, &mut soft_errors);
+    }
+    if config.is_enabled(UpdateSource::Mise) {
+        if let Some(bin) = path_program(runtime.mise_binary()) {
+            let t0 = Instant::now();
+            let res = run_mise_check(&ch, runtime, &bin);
+            if !ch.is_current() {
+                return;
+            }
+            source_runs.push(summarize_check_source(
+                UpdateSource::Mise,
+                "mise",
+                &res,
+                elapsed_ms(t0),
+                false,
+                false,
+                None,
+            ));
+            emit_backend_check(&ch, UpdateSource::Mise, res, &mut all, &mut soft_errors);
+        }
     }
 
     // 6) Distrobox & Toolbx — unprivileged rootless container discovery when opted-in and installed.
@@ -1272,6 +1458,7 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
             if !ch.is_current() {
                 return;
             }
+            let t0 = Instant::now();
             let dbox_res = match run_container_list_check(
                 &ch,
                 runtime,
@@ -1288,6 +1475,15 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
             if !ch.is_current() {
                 return;
             }
+            source_runs.push(summarize_check_source(
+                UpdateSource::Distrobox,
+                "distrobox",
+                &dbox_res,
+                elapsed_ms(t0),
+                false,
+                false,
+                None,
+            ));
             emit_backend_check(
                 &ch,
                 UpdateSource::Distrobox,
@@ -1302,6 +1498,7 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
             if !ch.is_current() {
                 return;
             }
+            let t0 = Instant::now();
             let tbx_res = run_container_list_check(
                 &ch,
                 runtime,
@@ -1313,6 +1510,15 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
             if !ch.is_current() {
                 return;
             }
+            source_runs.push(summarize_check_source(
+                UpdateSource::Toolbx,
+                "toolbox",
+                &tbx_res,
+                elapsed_ms(t0),
+                false,
+                false,
+                None,
+            ));
             emit_backend_check(
                 &ch,
                 UpdateSource::Toolbx,
@@ -1327,10 +1533,20 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         if !ch.is_current() {
             return;
         }
+        let t0 = Instant::now();
         let hooks_res = check_custom_hooks(&ch, runtime, &config.custom_hooks, &mut soft_errors);
         if !ch.is_current() {
             return;
         }
+        source_runs.push(summarize_check_source(
+            UpdateSource::CustomHook,
+            "custom-hook",
+            &hooks_res,
+            elapsed_ms(t0),
+            false,
+            false,
+            None,
+        ));
         emit_backend_check(
             &ch,
             UpdateSource::CustomHook,
@@ -1346,9 +1562,15 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         if !ch.is_current() {
             return;
         }
+        let t0 = Instant::now();
+        let mut fw_backend = "fwupd-dbus";
+        let mut fw_fallback = false;
         let fwupd_res = match runtime.check_fwupd_dbus(&mut |l| ch.line("fwupd", l)) {
             NativeOutcome::Handled(res) => res,
-            NativeOutcome::Unavailable(_) => {
+            NativeOutcome::Unavailable(reason) => {
+                fw_backend = "fwupd-cli";
+                fw_fallback = true;
+                eprintln!("[fedora-updater] fwupd D-Bus check unavailable ({reason}); falling back to fwupdmgr CLI helper");
                 let ready = if session_ensured {
                     Ok(())
                 } else {
@@ -1398,6 +1620,15 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         if !ch.is_current() {
             return;
         }
+        source_runs.push(summarize_check_source(
+            UpdateSource::Firmware,
+            fw_backend,
+            &fwupd_res,
+            elapsed_ms(t0),
+            false,
+            fw_fallback,
+            None,
+        ));
         emit_backend_check(
             &ch,
             UpdateSource::Firmware,
@@ -1412,11 +1643,23 @@ fn execute_check_all_inner<R: OrchestratorRuntime>(
         return;
     }
 
+    let finished_at = runtime.now();
+    ch.send(WorkerMsg::RunLogRecorded(RunLogEntry {
+        v: RUN_LOG_SCHEMA_VERSION,
+        ts: system_time_to_unix(finished_at),
+        app_version: crate::APP_VERSION.to_string(),
+        kind: RunKind::Check,
+        duration_ms: elapsed_ms(run_started),
+        apply_mode: None,
+        sources: source_runs,
+        needs_reboot: false,
+    }));
+
     // Leave session open for Apply and later Checks (app-lifetime elevation).
     ch.event(StateEvent::CheckComplete {
         packages: all,
         soft_errors,
-        listed_at: runtime.now(),
+        listed_at: finished_at,
     });
 }
 
@@ -2405,6 +2648,22 @@ pub fn execute_apply_all_with_mode_and_config<R: OrchestratorRuntime>(
     );
 }
 
+fn default_apply_backend(source: UpdateSource) -> &'static str {
+    match source {
+        UpdateSource::Dnf => "dnf5daemon",
+        UpdateSource::RpmOstree => "rpm-ostree",
+        UpdateSource::FlatpakUser | UpdateSource::FlatpakSystem => "libflatpak",
+        UpdateSource::GnomeExtensions => "gnome-shell-dbus",
+        UpdateSource::Homebrew => "brew",
+        UpdateSource::Rustup => "rustup",
+        UpdateSource::Mise => "mise",
+        UpdateSource::Distrobox => "distrobox",
+        UpdateSource::Toolbx => "toolbox",
+        UpdateSource::CustomHook => "custom-hook",
+        UpdateSource::Firmware => "fwupd-dbus",
+    }
+}
+
 fn execute_apply_all_inner<R: OrchestratorRuntime>(
     tx: &Sender<WorkerMsg>,
     packages: Vec<Package>,
@@ -2413,6 +2672,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     cancel: CancelCheck,
     config: &SourceConfig,
 ) {
+    let run_started = Instant::now();
     let ch = WorkChannel { tx, cancel };
     let packages: Vec<Package> = packages
         .into_iter()
@@ -2457,6 +2717,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     ch.line("orchestrator", format_run_banner(op_label));
 
     let mut overall_reboot = false;
+    let mut source_runs: Vec<SourceRunSummary> = Vec::new();
 
     for source in &sources {
         if !ch.is_current() {
@@ -2464,6 +2725,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         }
         let source = *source;
         let tag = source.console_tag();
+        let src_started = Instant::now();
+        let mut backend_used = default_apply_backend(source);
+        let mut fallback_used = false;
+        let mut skipped = false;
 
         ch.line(
             "orchestrator",
@@ -2525,7 +2790,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                         log_native_apply_error(&ch, tag, &mut native_log, &reason);
                         (1, native_log, false, None)
                     }
-                    NativeOutcome::Unavailable(_) => {
+                    NativeOutcome::Unavailable(reason) => {
+                        backend_used = "dnf-cli";
+                        fallback_used = true;
+                        eprintln!("[fedora-updater] dnf5daemon apply unavailable ({reason}); falling back to dnf CLI helper");
                         let ready = if session_ensured {
                             Ok(())
                         } else {
@@ -2553,6 +2821,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             }
             UpdateSource::RpmOstree => {
                 if mode == ApplyMode::DownloadOnly {
+                    skipped = true;
                     ch.line(
                         tag,
                         "Skipping Atomic OS deployment during Download Only mode.".into(),
@@ -2601,6 +2870,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             }
             UpdateSource::FlatpakUser | UpdateSource::FlatpakSystem => {
                 if mode == ApplyMode::DownloadOnly {
+                    skipped = true;
                     ch.line(
                         tag,
                         format!(
@@ -2647,7 +2917,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                                 log_native_apply_error(&ch, tag, &mut native_log, &reason);
                                 (1, native_log, false, None)
                             }
-                            NativeOutcome::Unavailable(_) => {
+                            NativeOutcome::Unavailable(reason) => {
+                                backend_used = "flatpak-cli";
+                                fallback_used = true;
+                                eprintln!("[fedora-updater] libflatpak apply unavailable ({reason}); falling back to flatpak CLI");
                                 let args = flatpak::update_args_for_refs(user, &refs);
                                 let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
                                 let (c, l) =
@@ -2660,12 +2933,14 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             }
             UpdateSource::GnomeExtensions => {
                 if mode == ApplyMode::DownloadOnly {
+                    skipped = true;
                     ch.line(
                         tag,
                         "Skipping GNOME Shell extension install during Download Only mode.".into(),
                     );
                     (0, String::new(), false, None)
                 } else if mode == ApplyMode::OfflineOnReboot {
+                    skipped = true;
                     ch.line(
                         tag,
                         "Skipping GNOME Shell extensions during offline reboot transaction (apply live instead)."
@@ -2736,6 +3011,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             }
             UpdateSource::Homebrew => {
                 if mode == ApplyMode::OfflineOnReboot {
+                    skipped = true;
                     ch.line(
                         tag,
                         "Skipping Homebrew during offline reboot transaction (apply live instead)."
@@ -2801,6 +3077,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             }
             UpdateSource::CustomHook => {
                 if mode == ApplyMode::DownloadOnly {
+                    skipped = true;
                     ch.line(
                         tag,
                         "Skipping custom user hooks during Download Only mode.".into(),
@@ -2817,6 +3094,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             }
             UpdateSource::Firmware => {
                 if mode == ApplyMode::DownloadOnly {
+                    skipped = true;
                     ch.line(
                         tag,
                         "Skipping firmware flash during Download Only mode.".into(),
@@ -2844,7 +3122,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                             log_native_apply_error(&ch, tag, &mut native_log, &reason);
                             (1, native_log, false, None)
                         }
-                        NativeOutcome::Unavailable(_) => {
+                        NativeOutcome::Unavailable(reason) => {
+                            backend_used = "fwupd-cli";
+                            fallback_used = true;
+                            eprintln!("[fedora-updater] fwupd D-Bus apply unavailable ({reason}); falling back to fwupdmgr CLI helper");
                             let ready = if session_ensured {
                                 Ok(())
                             } else {
@@ -2897,6 +3178,38 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             explicit_error.or_else(|| Some(summarize_apply_failure(source, &log, code)))
         };
 
+        let src_pkgs: Vec<&Package> = packages.iter().filter(|p| p.source == source).collect();
+        let src_security = src_pkgs
+            .iter()
+            .filter(|p| p.advisories.iter().any(|a| a.kind == crate::model::AdvisoryKind::Security))
+            .count();
+        let src_bytes: u64 = src_pkgs.iter().filter_map(|p| p.size_bytes).sum();
+        source_runs.push(SourceRunSummary {
+            source: tag.to_string(),
+            backend: backend_used.to_string(),
+            status: if skipped {
+                SourceRunStatus::Skipped
+            } else if code == 0 {
+                SourceRunStatus::Ok
+            } else {
+                SourceRunStatus::Error
+            },
+            duration_ms: elapsed_ms(src_started),
+            items: if skipped { 0 } else { src_pkgs.len() },
+            security: if skipped { 0 } else { src_security },
+            bytes: if skipped { 0 } else { src_bytes },
+            retried: false,
+            fallback: fallback_used,
+            dnf: None,
+            note: error.as_deref().and_then(|e| {
+                if source == UpdateSource::CustomHook {
+                    Some("custom hook apply failed".into())
+                } else {
+                    sanitize_note(e)
+                }
+            }),
+        });
+
         ch.event(StateEvent::BackendApplyDone {
             source,
             success: code == 0,
@@ -2938,6 +3251,17 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     if !ch.is_current() {
         return;
     }
+
+    ch.send(WorkerMsg::RunLogRecorded(RunLogEntry {
+        v: RUN_LOG_SCHEMA_VERSION,
+        ts: system_time_to_unix(runtime.now()),
+        app_version: crate::APP_VERSION.to_string(),
+        kind: RunKind::Apply,
+        duration_ms: elapsed_ms(run_started),
+        apply_mode: Some(apply_mode_key(mode).to_string()),
+        sources: source_runs,
+        needs_reboot: overall_reboot,
+    }));
 
     // Keep elevated helper for further Checks / Applies in this app session.
     ch.event(StateEvent::ApplyComplete {
@@ -4720,5 +5044,128 @@ mod tests {
         assert!(apply_done);
         assert_eq!(rt.ensure_calls.load(Ordering::SeqCst), 0);
         assert_eq!(rt.helper_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn check_and_apply_emit_structured_run_log_entries() {
+        struct RunLogTestRuntime;
+        impl OrchestratorRuntime for RunLogTestRuntime {
+            fn ensure_session(&self) -> Result<(), SessionError> {
+                Ok(())
+            }
+            fn run_helper(
+                &self,
+                _cmd: HelperCommand,
+                _on_line: &mut dyn FnMut(String),
+            ) -> Result<i32, SessionError> {
+                Ok(0)
+            }
+            fn run_local(
+                &self,
+                _program: &str,
+                _args: &[&str],
+                _on_line: &mut dyn FnMut(String),
+            ) -> Result<i32, String> {
+                Ok(0)
+            }
+            fn query_flatpak(&self, _user: bool) -> Result<flatpak::FlatpakCheck, String> {
+                Ok(flatpak::FlatpakCheck {
+                    packages: Vec::new(),
+                    warning: None,
+                })
+            }
+            fn dnf_dbus_available(&self) -> bool {
+                true
+            }
+            fn check_dnf_dbus_with_report(
+                &self,
+                _on_line: &mut dyn FnMut(String),
+            ) -> NativeOutcome<dnf_dbus::DnfCheckReport> {
+                let mut pkg = Package::new_dnf("curl", "x86_64", "8.18.0-16.fc44", "updates");
+                pkg.size_bytes = Some(204_800);
+                NativeOutcome::Handled(Ok(dnf_dbus::DnfCheckReport {
+                    packages: vec![pkg],
+                    meta: Some(DnfRunMeta {
+                        repos_total: 13,
+                        repos_refreshed: 2,
+                        updates_repomd_ts: Some(1_796_693_035),
+                        raced_repos: Vec::new(),
+                    }),
+                    retried: true,
+                }))
+            }
+            fn apply_dnf_dbus(
+                &self,
+                _packages: &[Package],
+                _mode: ApplyMode,
+                _cancel: &WorkCancel,
+                _on_line: &mut dyn FnMut(String),
+                _on_draw: &mut dyn FnMut(String),
+                _on_progress: &mut dyn FnMut(ProgressHint),
+                _on_throughput: &mut dyn FnMut(dnf_dbus::ThroughputSample),
+            ) -> NativeOutcome<dnf_dbus::DnfApplyOutcome> {
+                NativeOutcome::Handled(Ok(dnf_dbus::DnfApplyOutcome {
+                    needs_reboot: false,
+                    offline_scheduled: false,
+                    download_only: false,
+                    cancelled: false,
+                }))
+            }
+        }
+
+        let rt = RunLogTestRuntime;
+        let cfg = SourceConfig::from_disabled_keys([
+            "flatpak".into(),
+            "gnome-extensions".into(),
+            "homebrew".into(),
+            "rustup".into(),
+            "mise".into(),
+            "firmware".into(),
+        ]);
+        let cancel = WorkCancel::new();
+
+        let (tx, rx) = async_channel::unbounded();
+        execute_check_all_with_config(&tx, &rt, &cancel, &cfg);
+        let mut check_log: Option<RunLogEntry> = None;
+        let mut discovered = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                WorkerMsg::RunLogRecorded(entry) => check_log = Some(entry),
+                WorkerMsg::Event(StateEvent::CheckComplete { packages, .. }) => {
+                    discovered = packages;
+                }
+                _ => {}
+            }
+        }
+        let check_log = check_log.expect("check must emit RunLogRecorded");
+        assert_eq!(check_log.kind, RunKind::Check);
+        assert_eq!(check_log.sources.len(), 1);
+        assert_eq!(check_log.sources[0].source, "dnf");
+        assert_eq!(check_log.sources[0].backend, "dnf5daemon");
+        assert!(!check_log.sources[0].fallback);
+        assert!(check_log.sources[0].retried);
+        assert_eq!(check_log.sources[0].items, 1);
+        assert_eq!(check_log.sources[0].bytes, 204_800);
+        let dnf_meta = check_log.sources[0].dnf.as_ref().expect("dnf meta");
+        assert_eq!(dnf_meta.repos_total, 13);
+        assert_eq!(dnf_meta.repos_refreshed, 2);
+        assert_eq!(dnf_meta.updates_repomd_ts, Some(1_796_693_035));
+
+        let (tx2, rx2) = async_channel::unbounded();
+        execute_apply_all_with_mode_and_config(&tx2, discovered, ApplyMode::Live, &rt, &cancel, &cfg);
+        let mut apply_log: Option<RunLogEntry> = None;
+        while let Ok(msg) = rx2.try_recv() {
+            if let WorkerMsg::RunLogRecorded(entry) = msg {
+                apply_log = Some(entry);
+            }
+        }
+        let apply_log = apply_log.expect("apply must emit RunLogRecorded");
+        assert_eq!(apply_log.kind, RunKind::Apply);
+        assert_eq!(apply_log.apply_mode.as_deref(), Some("live"));
+        assert_eq!(apply_log.sources.len(), 1);
+        assert_eq!(apply_log.sources[0].status, SourceRunStatus::Ok);
+        assert_eq!(apply_log.sources[0].backend, "dnf5daemon");
+        assert!(!apply_log.sources[0].fallback);
+        assert_eq!(apply_log.sources[0].items, 1);
     }
 }

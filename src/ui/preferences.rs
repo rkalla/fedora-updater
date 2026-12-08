@@ -1,20 +1,35 @@
 //! Native Libadwaita Preferences dialog (`Ctrl+,`) for enabling/disabling update sources.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita::prelude::*;
 
 use fedora_updater::backend::hooks::{CustomHook, HOOK_TEMPLATES};
-use fedora_updater::model::{SourceCategory, UpdateSource};
+use fedora_updater::model::{format_bytes, SourceCategory, UpdateSource};
 use fedora_updater::orchestrator::{SourceAvailability, SourceConfig};
+use fedora_updater::run_log::{
+    self, format_clear_dialog_body, format_log_status_subtitle, format_trim_dialog_body,
+    normalize_retention_days, retention_preset_label, LOG_RETENTION_PRESETS,
+};
 
 use super::prefs;
 
 type ToggleSourceCb = Rc<dyn Fn(&str, bool)>;
 type HooksChangedCb = Rc<dyn Fn(&[CustomHook])>;
+type RunLogChangedCb = Rc<dyn Fn(RunLogPrefsUpdate)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunLogPrefsUpdate {
+    pub enabled: bool,
+    pub retention_days: u32,
+    pub preserve_before_ts: Option<i64>,
+}
 
 pub struct PreferencesHandle {
     pub dialog: libadwaita::PreferencesDialog,
@@ -30,13 +45,48 @@ pub struct PreferencesHandle {
     pub hook_switches: Rc<RefCell<Vec<libadwaita::SwitchRow>>>,
     #[cfg(test)]
     pub hook_delete_buttons: Rc<RefCell<Vec<gtk::Button>>>,
+    #[cfg(test)]
+    pub run_log_switch: libadwaita::SwitchRow,
+    #[cfg(test)]
+    pub run_log_retention_row: libadwaita::ComboRow,
+    #[cfg(test)]
+    pub run_log_file_row: libadwaita::ActionRow,
+    #[cfg(test)]
+    pub run_log_trim_button: gtk::Button,
+    #[cfg(test)]
+    pub run_log_clear_button: gtk::Button,
+    #[cfg(test)]
+    pub last_trim_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>>,
+    #[cfg(test)]
+    pub last_clear_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>>,
 }
 
+#[cfg(test)]
 pub fn build_preferences_dialog(
     current_prefs: &prefs::UiPrefs,
     availability: &BTreeMap<String, SourceAvailability>,
     on_toggle: impl Fn(&str, bool) + 'static,
     on_hooks_changed: impl Fn(&[CustomHook]) + 'static,
+) -> PreferencesHandle {
+    build_preferences_dialog_with_log(
+        current_prefs,
+        availability,
+        run_log::default_log_path(),
+        Rc::new(run_log::unix_now_secs),
+        on_toggle,
+        on_hooks_changed,
+        |_| {},
+    )
+}
+
+pub fn build_preferences_dialog_with_log(
+    current_prefs: &prefs::UiPrefs,
+    availability: &BTreeMap<String, SourceAvailability>,
+    log_path: Option<PathBuf>,
+    now_fn: Rc<dyn Fn() -> i64>,
+    on_toggle: impl Fn(&str, bool) + 'static,
+    on_hooks_changed: impl Fn(&[CustomHook]) + 'static,
+    on_run_log_changed: impl Fn(RunLogPrefsUpdate) + 'static,
 ) -> PreferencesHandle {
     let dialog = libadwaita::PreferencesDialog::builder()
         .title("Preferences")
@@ -184,6 +234,15 @@ pub fn build_preferences_dialog(
     rebuild_hook_rows(&hook_ctx);
     page.add(&custom_hooks_group);
 
+    let run_log_ui = build_run_log_group(
+        &dialog,
+        current_prefs,
+        log_path,
+        now_fn,
+        Rc::new(on_run_log_changed),
+    );
+    page.add(&run_log_ui.group);
+
     dialog.add(&page);
 
     PreferencesHandle {
@@ -200,6 +259,20 @@ pub fn build_preferences_dialog(
         hook_switches,
         #[cfg(test)]
         hook_delete_buttons,
+        #[cfg(test)]
+        run_log_switch: run_log_ui.enabled_switch,
+        #[cfg(test)]
+        run_log_retention_row: run_log_ui.retention_row,
+        #[cfg(test)]
+        run_log_file_row: run_log_ui.file_row,
+        #[cfg(test)]
+        run_log_trim_button: run_log_ui.trim_button,
+        #[cfg(test)]
+        run_log_clear_button: run_log_ui.clear_button,
+        #[cfg(test)]
+        last_trim_dialog: run_log_ui.last_trim_dialog,
+        #[cfg(test)]
+        last_clear_dialog: run_log_ui.last_clear_dialog,
     }
 }
 
@@ -209,10 +282,475 @@ pub fn present_preferences_dialog(
     availability: &BTreeMap<String, SourceAvailability>,
     on_toggle: impl Fn(&str, bool) + 'static,
     on_hooks_changed: impl Fn(&[CustomHook]) + 'static,
+    on_run_log_changed: impl Fn(RunLogPrefsUpdate) + 'static,
 ) -> PreferencesHandle {
-    let handle = build_preferences_dialog(current_prefs, availability, on_toggle, on_hooks_changed);
+    let handle = build_preferences_dialog_with_log(
+        current_prefs,
+        availability,
+        run_log::default_log_path(),
+        Rc::new(run_log::unix_now_secs),
+        on_toggle,
+        on_hooks_changed,
+        on_run_log_changed,
+    );
     handle.dialog.present(Some(parent));
     handle
+}
+
+struct RunLogGroupHandles {
+    group: libadwaita::PreferencesGroup,
+    #[cfg_attr(not(test), allow(dead_code))]
+    enabled_switch: libadwaita::SwitchRow,
+    #[cfg_attr(not(test), allow(dead_code))]
+    retention_row: libadwaita::ComboRow,
+    #[cfg_attr(not(test), allow(dead_code))]
+    file_row: libadwaita::ActionRow,
+    #[cfg_attr(not(test), allow(dead_code))]
+    trim_button: gtk::Button,
+    #[cfg_attr(not(test), allow(dead_code))]
+    clear_button: gtk::Button,
+    #[cfg(test)]
+    last_trim_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>>,
+    #[cfg(test)]
+    last_clear_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>>,
+}
+
+#[derive(Clone)]
+struct RunLogUiState {
+    enabled: bool,
+    retention_days: u32,
+    preserve_before_ts: Option<i64>,
+}
+
+fn retention_options_for(current_days: u32) -> Vec<u32> {
+    let normalized = normalize_retention_days(current_days);
+    let mut presets: Vec<u32> = LOG_RETENTION_PRESETS.to_vec();
+    if !presets.contains(&normalized) {
+        presets.push(normalized);
+        presets.sort_unstable();
+    }
+    presets
+}
+
+fn build_run_log_group(
+    dialog: &libadwaita::PreferencesDialog,
+    current_prefs: &prefs::UiPrefs,
+    log_path: Option<PathBuf>,
+    now_fn: Rc<dyn Fn() -> i64>,
+    on_changed: RunLogChangedCb,
+) -> RunLogGroupHandles {
+    let group = libadwaita::PreferencesGroup::builder()
+        .title("Diagnostics &amp; Run Log")
+        .description("Compact local summary of each update check and install (no personal paths or hook commands).")
+        .build();
+
+    let state = Rc::new(RefCell::new(RunLogUiState {
+        enabled: current_prefs.run_log_enabled,
+        retention_days: normalize_retention_days(current_prefs.log_retention_days),
+        preserve_before_ts: current_prefs.log_preserve_before_ts,
+    }));
+
+    let presets = Rc::new(retention_options_for(current_prefs.log_retention_days));
+    let labels: Vec<String> = presets.iter().map(|&d| retention_preset_label(d)).collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let initial_idx = presets
+        .iter()
+        .position(|&d| d == state.borrow().retention_days)
+        .unwrap_or(0) as u32;
+
+    let enabled_switch = libadwaita::SwitchRow::builder()
+        .name("pref-run-log-enabled")
+        .title("Save Run History Log")
+        .subtitle("Record check and install summaries to help diagnose cache or backend issues")
+        .active(state.borrow().enabled)
+        .build();
+
+    let retention_row = libadwaita::ComboRow::builder()
+        .name("pref-run-log-retention")
+        .title("Keep Entries For")
+        .subtitle("Older entries are pruned automatically; capped at 2 MB max")
+        .model(&gtk::StringList::new(&label_refs))
+        .selected(initial_idx)
+        .sensitive(state.borrow().enabled)
+        .build();
+
+    let file_row = libadwaita::ActionRow::builder()
+        .name("pref-run-log-file")
+        .title("Run Log File")
+        .activatable(false)
+        .build();
+
+    let trim_button = gtk::Button::builder()
+        .name("pref-run-log-trim")
+        .label("Trim Now")
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .tooltip_text("Trim entries older than the selected retention limit")
+        .build();
+
+    let copy_path_button = gtk::Button::builder()
+        .name("pref-run-log-copy")
+        .icon_name("edit-copy-symbolic")
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
+        .tooltip_text("Copy log file path")
+        .sensitive(log_path.is_some())
+        .build();
+    copy_path_button.update_property(&[gtk::accessible::Property::Label("Copy log file path")]);
+
+    let clear_button = gtk::Button::builder()
+        .name("pref-run-log-clear")
+        .icon_name("user-trash-symbolic")
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
+        .tooltip_text("Clear run log")
+        .sensitive(false)
+        .build();
+    clear_button.update_property(&[gtk::accessible::Property::Label("Clear run log")]);
+
+    file_row.add_suffix(&trim_button);
+    file_row.add_suffix(&copy_path_button);
+    file_row.add_suffix(&clear_button);
+
+    let display_path = Rc::new(
+        log_path
+            .as_deref()
+            .map(run_log::display_log_path)
+            .unwrap_or_else(|| "Unavailable (no XDG state or HOME directory)".to_string()),
+    );
+
+    let log_path_rc = Rc::new(log_path);
+    let ignore_retention = Rc::new(Cell::new(false));
+    #[cfg(test)]
+    let last_trim_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>> = Rc::new(RefCell::new(None));
+    #[cfg(test)]
+    let last_clear_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>> = Rc::new(RefCell::new(None));
+
+    let refresh_file_row: Rc<dyn Fn()> = {
+        let log_path_rc = log_path_rc.clone();
+        let display_path = display_path.clone();
+        let now_fn = now_fn.clone();
+        let state = state.clone();
+        let file_row = file_row.clone();
+        let trim_button = trim_button.clone();
+        let clear_button = clear_button.clone();
+        Rc::new(move || {
+            let snap = state.borrow().clone();
+            let analysis = match log_path_rc.as_deref() {
+                Some(path) => run_log::inspect_log(path, snap.retention_days, now_fn()),
+                None => run_log::TrimAnalysis {
+                    retention_days: snap.retention_days,
+                    ..Default::default()
+                },
+            };
+            let plain = format_log_status_subtitle(&display_path, &analysis, snap.enabled);
+            let escaped = glib::markup_escape_text(&plain);
+            file_row.set_subtitle(escaped.as_str());
+            trim_button.set_visible(log_path_rc.is_some() && analysis.has_trimmable_entries());
+            clear_button.set_sensitive(
+                log_path_rc.is_some()
+                    && analysis.stats.exists
+                    && (analysis.stats.entry_count > 0 || analysis.stats.file_bytes > 0),
+            );
+        })
+    };
+
+    refresh_file_row();
+
+    // Enable/Disable toggle
+    {
+        let state = state.clone();
+        let retention_row = retention_row.clone();
+        let on_changed = on_changed.clone();
+        let refresh = refresh_file_row.clone();
+        enabled_switch.connect_active_notify(move |sw| {
+            let active = sw.is_active();
+            retention_row.set_sensitive(active);
+            let update = {
+                let mut guard = state.borrow_mut();
+                guard.enabled = active;
+                RunLogPrefsUpdate {
+                    enabled: guard.enabled,
+                    retention_days: guard.retention_days,
+                    preserve_before_ts: guard.preserve_before_ts,
+                }
+            };
+            on_changed(update);
+            refresh();
+        });
+    }
+
+    // Copy Path button
+    {
+        let log_path_rc = log_path_rc.clone();
+        copy_path_button.connect_clicked(move |btn| {
+            let Some(path) = log_path_rc.as_deref() else {
+                return;
+            };
+            btn.clipboard().set_text(&path.display().to_string());
+            btn.set_icon_name("object-select-symbolic");
+            btn.set_tooltip_text(Some("Copied"));
+            let btn = btn.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1600), move || {
+                btn.set_icon_name("edit-copy-symbolic");
+                btn.set_tooltip_text(Some("Copy log file path"));
+            });
+        });
+    }
+
+    // Inline Trim Now button (when user kept older entries or log exceeds retention)
+    {
+        let dialog = dialog.clone();
+        let log_path_rc = log_path_rc.clone();
+        let now_fn = now_fn.clone();
+        let state = state.clone();
+        let on_changed = on_changed.clone();
+        let refresh = refresh_file_row.clone();
+        trim_button.connect_clicked(move |_| {
+            let Some(path) = log_path_rc.as_deref() else {
+                return;
+            };
+            let days = state.borrow().retention_days;
+            if let Ok(res) = run_log::trim_to_retention(path, days, now_fn()) {
+                let update = {
+                    let mut guard = state.borrow_mut();
+                    guard.preserve_before_ts = None;
+                    RunLogPrefsUpdate {
+                        enabled: guard.enabled,
+                        retention_days: guard.retention_days,
+                        preserve_before_ts: None,
+                    }
+                };
+                on_changed(update);
+                refresh();
+                let noun = if res.removed_entries == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                };
+                dialog.add_toast(libadwaita::Toast::new(&format!(
+                    "Trimmed {} older {noun} ({} freed)",
+                    res.removed_entries,
+                    format_bytes(res.removed_bytes)
+                )));
+            }
+        });
+    }
+
+    // Clear button with explicit path/size confirmation
+    {
+        let dialog = dialog.clone();
+        let log_path_rc = log_path_rc.clone();
+        let display_path = display_path.clone();
+        let now_fn = now_fn.clone();
+        let state = state.clone();
+        let on_changed = on_changed.clone();
+        let refresh = refresh_file_row.clone();
+        #[cfg(test)]
+        let last_clear_dialog = last_clear_dialog.clone();
+        clear_button.connect_clicked(move |_| {
+            let Some(path) = log_path_rc.as_deref() else {
+                return;
+            };
+            let days = state.borrow().retention_days;
+            let analysis = run_log::inspect_log(path, days, now_fn());
+            let body = format_clear_dialog_body(&display_path, &analysis.stats);
+            let alert = libadwaita::AlertDialog::new(Some("Clear Run History Log?"), Some(&body));
+            alert.add_response("cancel", "Cancel");
+            alert.add_response("clear", "Clear Log");
+            alert.set_response_appearance("clear", libadwaita::ResponseAppearance::Destructive);
+            alert.set_default_response(Some("cancel"));
+            alert.set_close_response("cancel");
+
+            let path_owned = path.to_path_buf();
+            let state = state.clone();
+            let on_changed = on_changed.clone();
+            let refresh = refresh.clone();
+            let dialog_toast = dialog.clone();
+            alert.connect_response(None, move |_, resp| {
+                if resp == "clear" && run_log::clear_log(&path_owned).is_ok() {
+                    let update = {
+                        let mut guard = state.borrow_mut();
+                        guard.preserve_before_ts = None;
+                        RunLogPrefsUpdate {
+                            enabled: guard.enabled,
+                            retention_days: guard.retention_days,
+                            preserve_before_ts: None,
+                        }
+                    };
+                    on_changed(update);
+                    refresh();
+                    dialog_toast.add_toast(libadwaita::Toast::new("Run history log cleared"));
+                }
+            });
+            #[cfg(test)]
+            {
+                *last_clear_dialog.borrow_mut() = Some(alert.clone());
+            }
+            alert.present(Some(&dialog));
+        });
+    }
+
+    // Retention ComboRow with intelligent trim prompt when lowered
+    {
+        let dialog = dialog.clone();
+        let presets = presets.clone();
+        let state = state.clone();
+        let ignore_retention = ignore_retention.clone();
+        let log_path_rc = log_path_rc.clone();
+        let display_path = display_path.clone();
+        let now_fn = now_fn.clone();
+        let on_changed = on_changed.clone();
+        let refresh = refresh_file_row.clone();
+        #[cfg(test)]
+        let last_trim_dialog = last_trim_dialog.clone();
+
+        retention_row.connect_selected_notify(move |combo| {
+            if ignore_retention.get() {
+                return;
+            }
+            let idx = combo.selected() as usize;
+            let Some(&new_days) = presets.get(idx) else {
+                return;
+            };
+            let prev_days = state.borrow().retention_days;
+            if new_days == prev_days {
+                return;
+            }
+
+            let now = now_fn();
+            let analysis = log_path_rc
+                .as_deref()
+                .map(|p| run_log::inspect_log(p, new_days, now));
+
+            if new_days < prev_days {
+                if let (Some(path), Some(analysis)) = (log_path_rc.as_deref(), analysis.as_ref()) {
+                    if analysis.has_trimmable_entries() {
+                        let body = format_trim_dialog_body(&display_path, analysis);
+                        let alert = libadwaita::AlertDialog::new(
+                            Some("Trim Older Run Logs?"),
+                            Some(&body),
+                        );
+                        alert.add_response("cancel", "Cancel");
+                        alert.add_response("keep", "Keep for Now");
+                        alert.add_response("trim", "Trim Now");
+                        alert.set_response_appearance(
+                            "trim",
+                            libadwaita::ResponseAppearance::Destructive,
+                        );
+                        alert.set_default_response(Some("trim"));
+                        alert.set_close_response("cancel");
+
+                        let prev_idx = presets
+                            .iter()
+                            .position(|&d| d == prev_days)
+                            .unwrap_or(0) as u32;
+                        let cutoff_ts = analysis.cutoff_ts;
+                        let path_owned = path.to_path_buf();
+                        let combo = combo.clone();
+                        let ignore_retention = ignore_retention.clone();
+                        let state = state.clone();
+                        let now_fn = now_fn.clone();
+                        let on_changed = on_changed.clone();
+                        let refresh = refresh.clone();
+                        let dialog_toast = dialog.clone();
+
+                        alert.connect_response(None, move |_, resp| match resp {
+                            "trim" => {
+                                if let Ok(res) =
+                                    run_log::trim_to_retention(&path_owned, new_days, now_fn())
+                                {
+                                    let update = {
+                                        let mut guard = state.borrow_mut();
+                                        guard.retention_days = new_days;
+                                        guard.preserve_before_ts = None;
+                                        RunLogPrefsUpdate {
+                                            enabled: guard.enabled,
+                                            retention_days: new_days,
+                                            preserve_before_ts: None,
+                                        }
+                                    };
+                                    on_changed(update);
+                                    refresh();
+                                    let noun = if res.removed_entries == 1 {
+                                        "entry"
+                                    } else {
+                                        "entries"
+                                    };
+                                    dialog_toast.add_toast(libadwaita::Toast::new(&format!(
+                                        "Trimmed {} older {noun} ({} freed)",
+                                        res.removed_entries,
+                                        format_bytes(res.removed_bytes)
+                                    )));
+                                }
+                            }
+                            "keep" => {
+                                let update = {
+                                    let mut guard = state.borrow_mut();
+                                    guard.retention_days = new_days;
+                                    guard.preserve_before_ts = Some(cutoff_ts);
+                                    RunLogPrefsUpdate {
+                                        enabled: guard.enabled,
+                                        retention_days: new_days,
+                                        preserve_before_ts: Some(cutoff_ts),
+                                    }
+                                };
+                                on_changed(update);
+                                refresh();
+                            }
+                            _ => {
+                                ignore_retention.set(true);
+                                combo.set_selected(prev_idx);
+                                ignore_retention.set(false);
+                            }
+                        });
+                        #[cfg(test)]
+                        {
+                            *last_trim_dialog.borrow_mut() = Some(alert.clone());
+                        }
+                        alert.present(Some(&dialog));
+                        return;
+                    }
+                }
+            }
+
+            let clear_preserve = analysis
+                .as_ref()
+                .is_none_or(|a| !a.has_trimmable_entries());
+            let update = {
+                let mut guard = state.borrow_mut();
+                guard.retention_days = new_days;
+                if clear_preserve {
+                    guard.preserve_before_ts = None;
+                }
+                RunLogPrefsUpdate {
+                    enabled: guard.enabled,
+                    retention_days: guard.retention_days,
+                    preserve_before_ts: guard.preserve_before_ts,
+                }
+            };
+            on_changed(update);
+            refresh();
+        });
+    }
+
+    group.add(&enabled_switch);
+    group.add(&retention_row);
+    group.add(&file_row);
+
+    RunLogGroupHandles {
+        group,
+        enabled_switch,
+        retention_row,
+        file_row,
+        trim_button,
+        clear_button,
+        #[cfg(test)]
+        last_trim_dialog,
+        #[cfg(test)]
+        last_clear_dialog,
+    }
 }
 
 #[derive(Clone)]

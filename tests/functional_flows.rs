@@ -175,6 +175,7 @@ impl FlowHarness {
                     self.throughput_samples
                         .push((bytes_per_sec, downloaded_bytes, total_bytes));
                 }
+                WorkerMsg::RunLogRecorded(_) => {}
                 WorkerMsg::Event(ev) => self.dispatch(ev),
             }
         }
@@ -245,6 +246,7 @@ fn wait_until_rx_closed(h: &mut FlowHarness, rx: &Receiver<WorkerMsg>) {
                 h.throughput_samples
                     .push((bytes_per_sec, downloaded_bytes, total_bytes));
             }
+            WorkerMsg::RunLogRecorded(_) => {}
             WorkerMsg::Event(ev) => h.dispatch(ev),
         }
     }

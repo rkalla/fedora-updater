@@ -30,6 +30,7 @@ use crate::model::{
     AdvisoryKind, ApplyMode, Package, PackageAdvisory, PackageStatus, UpdateSource,
 };
 use crate::orchestrator::WorkCancel;
+use crate::run_log::{format_unix_utc, DnfRunMeta};
 
 use super::dnf::{is_plausible_arch, package_implies_reboot, strip_to_package_name};
 use super::fwupd_dbus::{FwupdHistoryEntry, FwupdUpdateState};
@@ -613,6 +614,59 @@ pub fn find_raced_remote_repos(
     raced.sort();
     raced.dedup();
     raced
+}
+
+/// Structured output of a native `dnf5daemon` update check.
+#[derive(Debug, Clone)]
+pub struct DnfCheckReport {
+    pub packages: Vec<Package>,
+    pub meta: Option<DnfRunMeta>,
+    pub retried: bool,
+}
+
+/// Build compact DNF repo freshness metadata and a single-line Activity Log summary
+/// from the `Repo.list` snapshot already fetched during `check_updates`.
+pub fn summarize_repo_refresh(
+    repos: &[DnfRepoInfo],
+    refreshed_ids: &HashSet<String>,
+    raced: &[String],
+    attempt: usize,
+) -> (DnfRunMeta, String) {
+    let remote_repos: Vec<&DnfRepoInfo> = repos
+        .iter()
+        .filter(|r| r.is_remote_expirable())
+        .collect();
+    let repos_total = remote_repos.len();
+    let repos_refreshed = remote_repos
+        .iter()
+        .filter(|r| refreshed_ids.contains(&r.id))
+        .count();
+    let unchanged = repos_total.saturating_sub(repos_refreshed);
+    let updates_repomd_ts = remote_repos
+        .iter()
+        .find(|r| r.id == "updates")
+        .or_else(|| remote_repos.iter().find(|r| r.id.contains("updates")))
+        .and_then(|r| r.timestamp.or(r.cache_updated));
+
+    let meta = DnfRunMeta {
+        repos_total,
+        repos_refreshed,
+        updates_repomd_ts,
+        raced_repos: raced.to_vec(),
+    };
+
+    let mut details = vec![format!("{repos_refreshed} updated, {unchanged} unchanged")];
+    if let Some(ts) = updates_repomd_ts {
+        details.push(format!("updates rev {}", format_unix_utc(ts)));
+    }
+    if attempt > 0 {
+        details.push(format!("attempt {}/2", attempt + 1));
+    }
+    let line = format!(
+        "Metadata synced: {repos_total} repos ({})",
+        details.join("; ")
+    );
+    (meta, line)
 }
 
 /// Parsed tuple from `org.rpm.dnf.v0.Goal.resolve`.
@@ -1696,6 +1750,7 @@ fn query_obsoleting_upgrades(
         }
     };
     if result_code == 2 {
+        eprintln!("[fedora-updater] dnf5daemon Goal.resolve reported a transaction resolution conflict during obsoleting-package probe");
         on_line("Obsoleting package probe skipped: transaction resolution conflict".into());
         return Vec::new();
     }
@@ -1736,12 +1791,27 @@ fn query_obsoleting_upgrades(
 
 /// Zero-password update check over `org.rpm.dnf.v0`.
 pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
+    match check_updates_with_report(on_line) {
+        NativeOutcome::Handled(Ok(report)) => NativeOutcome::Handled(Ok(report.packages)),
+        NativeOutcome::Handled(Err(e)) => NativeOutcome::Handled(Err(e)),
+        NativeOutcome::Unavailable(r) => NativeOutcome::Unavailable(r),
+    }
+}
+
+/// Zero-password update check over `org.rpm.dnf.v0`, returning repo freshness telemetry
+/// alongside discovered packages.
+pub fn check_updates_with_report(
+    on_line: &mut dyn FnMut(String),
+) -> NativeOutcome<DnfCheckReport> {
     let conn = match Connection::system() {
         Ok(c) => c,
         Err(e) => return NativeOutcome::Unavailable(format!("System D-Bus unavailable: {e}")),
     };
 
     let mut active_guard: Option<SessionGuard<'_>> = None;
+    let mut final_meta: Option<DnfRunMeta> = None;
+    let mut retried = false;
+
     for attempt in 0..2 {
         let scan_started = unix_now_secs();
         let guard = match SessionGuard::open(&conn) {
@@ -1760,7 +1830,11 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
                 Err(e) => return NativeOutcome::Handled(Err(format!("Base proxy failed: {e}"))),
             };
             if let Err(early) = expire_repo_cache(&base_proxy, on_line) {
-                return early;
+                return match early {
+                    NativeOutcome::Unavailable(r) => NativeOutcome::Unavailable(r),
+                    NativeOutcome::Handled(Err(e)) => NativeOutcome::Handled(Err(e)),
+                    NativeOutcome::Handled(Ok(_)) => unreachable!(),
+                };
             }
         }
 
@@ -1769,6 +1843,8 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
             Err(ReadReposError::Unavailable(r)) => return NativeOutcome::Unavailable(r),
             Err(ReadReposError::Failed(msg)) => {
                 if attempt == 0 {
+                    retried = true;
+                    eprintln!("[fedora-updater] dnf5daemon read_all_repos interrupted ({msg}); retrying once");
                     on_line(format!(
                         "Repository metadata refresh interrupted ({msg}); retrying…"
                     ));
@@ -1784,6 +1860,12 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
             let raced = find_raced_remote_repos(&repos, &refreshed_ids, scan_started);
             if !raced.is_empty() {
                 if attempt == 0 {
+                    retried = true;
+                    eprintln!(
+                        "[fedora-updater] dnf5daemon concurrent refresh race on {} repo(s) ({}); retrying once",
+                        raced.len(),
+                        raced.join(", ")
+                    );
                     on_line(format!(
                         "Detected concurrent refresh race on {} repo(s) ({}); retrying once…",
                         raced.len(),
@@ -1793,12 +1875,21 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
                     std::thread::sleep(Duration::from_secs(2));
                     continue;
                 }
+                eprintln!(
+                    "[fedora-updater] dnf5daemon concurrent refresh race persisted on {} repo(s) ({})",
+                    raced.len(),
+                    raced.join(", ")
+                );
                 on_line(format!(
                     "Warning: {} repo(s) may reflect another concurrent refresh ({})",
                     raced.len(),
                     raced.join(", ")
                 ));
             }
+            let (meta, summary_line) =
+                summarize_repo_refresh(&repos, &refreshed_ids, &raced, attempt);
+            on_line(summary_line);
+            final_meta = Some(meta);
         }
 
         active_guard = Some(guard);
@@ -1830,7 +1921,11 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
 
     if upgrades.is_empty() {
         on_line("0 system package updates via dnf5daemon".into());
-        return NativeOutcome::Handled(Ok(Vec::new()));
+        return NativeOutcome::Handled(Ok(DnfCheckReport {
+            packages: Vec::new(),
+            meta: final_meta,
+            retried,
+        }));
     }
 
     let mut pattern_names: Vec<String> = upgrades.iter().map(|r| r.name.clone()).collect();
@@ -1849,7 +1944,11 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
         "{} system package update(s) via dnf5daemon ({sec_count} security)",
         packages.len()
     ));
-    NativeOutcome::Handled(Ok(packages))
+    NativeOutcome::Handled(Ok(DnfCheckReport {
+        packages,
+        meta: final_meta,
+        retried,
+    }))
 }
 
 fn query_rpm_records(
@@ -2174,6 +2273,7 @@ pub fn apply_updates(
                 }));
             }
             if !after_ok {
+                eprintln!("[fedora-updater] dnf5daemon RPM transaction finished with errors");
                 return NativeOutcome::Handled(Err("RPM transaction failed.".into()));
             }
 
@@ -2212,6 +2312,9 @@ pub fn apply_updates(
                     cancelled: true,
                 }))
             } else {
+                if tracker.in_transaction() {
+                    eprintln!("[fedora-updater] dnf5daemon disconnected or errored mid-transaction: {err}");
+                }
                 NativeOutcome::Handled(Err(err))
             }
         }
@@ -3276,6 +3379,44 @@ mod tests {
 
         // Old cache_updated without any downloads shouldn't trigger false-positive retries.
         assert!(find_raced_remote_repos(&repos, &empty, 1_796_000_120).is_empty());
+    }
+
+    #[test]
+    fn summarize_repo_refresh_emits_compact_freshness_line_and_meta() {
+        let repos = vec![
+            DnfRepoInfo {
+                id: "fedora".into(),
+                enabled: true,
+                metalink: Some("https://mirrors.fedoraproject.org/metalink?repo=fedora-44".into()),
+                metadata_expire: Some(86_400),
+                timestamp: Some(1_776_864_872),
+                ..Default::default()
+            },
+            DnfRepoInfo {
+                id: "updates".into(),
+                enabled: true,
+                metalink: Some("https://mirrors.fedoraproject.org/metalink?repo=updates-f44".into()),
+                metadata_expire: Some(21_600),
+                timestamp: Some(1_796_693_035), // 2026-12-08 01:23 UTC
+                ..Default::default()
+            },
+            DnfRepoInfo {
+                id: "local-cd".into(),
+                enabled: true,
+                baseurl: vec!["file:///mnt/cdrom".into()],
+                ..Default::default()
+            },
+        ];
+        let refreshed = HashSet::from(["updates".to_string()]);
+        let (meta, line) = summarize_repo_refresh(&repos, &refreshed, &[], 1);
+        assert_eq!(meta.repos_total, 2);
+        assert_eq!(meta.repos_refreshed, 1);
+        assert_eq!(meta.updates_repomd_ts, Some(1_796_693_035));
+        assert!(meta.raced_repos.is_empty());
+        assert_eq!(
+            line,
+            "Metadata synced: 2 repos (1 updated, 1 unchanged; updates rev 2026-12-08 01:23 UTC; attempt 2/2)"
+        );
     }
 
     #[test]

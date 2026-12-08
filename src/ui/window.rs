@@ -774,6 +774,25 @@ fn apply_custom_hooks_preference_change(
     sync_sidebar_categories(w, &state.borrow());
 }
 
+fn apply_run_log_preference_change(
+    w: &Rc<Widgets>,
+    update: preferences::RunLogPrefsUpdate,
+) {
+    {
+        let mut prefs = w.prefs.borrow_mut();
+        prefs.run_log_enabled = update.enabled;
+        prefs.log_retention_days = fedora_updater::run_log::normalize_retention_days(update.retention_days);
+        prefs.log_preserve_before_ts = update.preserve_before_ts;
+    }
+    if let Some(source) = w.prefs_save_source.borrow_mut().take() {
+        source.remove();
+    }
+    if w.persist_prefs.get() {
+        let latest = capture_window_prefs(w);
+        let _ = prefs::save(&latest);
+    }
+}
+
 fn toggle_sidebar(w: &Rc<Widgets>) {
     if is_compact_viewport(w) {
         w.split_view.set_show_content(!w.split_view.shows_content());
@@ -1574,6 +1593,14 @@ fn build_live_issue_diagnostics(
         .map(|avail| avail.pref_key.to_string())
         .collect();
 
+    let recent_runs = if widgets.persist_prefs.get() {
+        fedora_updater::run_log::default_log_path()
+            .map(|path| fedora_updater::run_log::read_recent_runs(&path, 2))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     format_issue_diagnostics(&IssueDiagnostics {
         app_version: fedora_updater::APP_VERSION.to_string(),
         host: HostEnvironment::probe(),
@@ -1585,6 +1612,7 @@ fn build_live_issue_diagnostics(
         custom_hooks_enabled,
         phase_summary: phase_diagnostic_summary(&state.phase),
         activity_log_lines: console.len(),
+        recent_runs,
     })
 }
 
@@ -1653,6 +1681,7 @@ fn register_view_actions(
             let state_cb = state.clone();
             let widgets_hooks = widgets.clone();
             let state_hooks = state.clone();
+            let widgets_log = widgets.clone();
             preferences::present_preferences_dialog(
                 &widgets.window,
                 &current_prefs,
@@ -1662,6 +1691,9 @@ fn register_view_actions(
                 },
                 move |hooks| {
                     apply_custom_hooks_preference_change(&widgets_hooks, &state_hooks, hooks);
+                },
+                move |update| {
+                    apply_run_log_preference_change(&widgets_log, update);
                 },
             );
         });
@@ -2263,6 +2295,32 @@ fn handle_worker_with_reboot(
                 .push_throughput_sample(bytes_per_sec, Some((downloaded_bytes, total_bytes)));
             return;
         }
+        WorkerMsg::RunLogRecorded(entry) => {
+            if widgets.persist_prefs.get() {
+                let (enabled, retention_days, preserve_before_ts) = {
+                    let prefs = widgets.prefs.borrow();
+                    (
+                        prefs.run_log_enabled,
+                        prefs.log_retention_days,
+                        prefs.log_preserve_before_ts,
+                    )
+                };
+                if enabled {
+                    if let Some(path) = fedora_updater::run_log::default_log_path() {
+                        if let Err(err) = fedora_updater::run_log::append_and_maintain(
+                            &path,
+                            &entry,
+                            retention_days,
+                            preserve_before_ts,
+                            fedora_updater::run_log::unix_now_secs(),
+                        ) {
+                            eprintln!("[fedora-updater] failed to write run log: {err}");
+                        }
+                    }
+                }
+            }
+            return;
+        }
         WorkerMsg::Event(ev) => ev,
     };
 
@@ -2376,6 +2434,15 @@ fn wire_expander(widgets: &Rc<Widgets>) {
 }
 
 fn wire_console(widgets: &Rc<Widgets>, console: &Rc<RefCell<ConsoleBuffer>>) {
+    // Adw.BottomSheet overlays its bottom bar on top of `content`. Bind
+    // `bottom-bar-height` -> `margin-bottom` (Libadwaita's documented pattern)
+    // so scrollable lists and scrollbars stop cleanly above the console bar.
+    widgets
+        .console_sheet
+        .bind_property("bottom-bar-height", &widgets.detail_view_stack, "margin-bottom")
+        .sync_create()
+        .build();
+
     {
         let sheet = widgets.console_sheet.clone();
         widgets.console_toggle.connect_clicked(move |_| {
@@ -3877,6 +3944,11 @@ mod tests {
         assert!(!widgets.check_list_scroll.get_visible());
         assert!(widgets.console_sheet.reveals_bottom_bar());
         assert!(widgets.console_sheet.can_open());
+        assert_eq!(
+            widgets.detail_view_stack.margin_bottom(),
+            widgets.console_sheet.bottom_bar_height(),
+            "detail_view_stack margin-bottom must stay bound to console_sheet bottom-bar-height"
+        );
 
         let checking_populated = AppState {
             phase: Phase::Checking {
@@ -4380,6 +4452,26 @@ mod tests {
         super::sync_console_drawer(&widgets, true);
         assert!(widgets.console_sheet.reveals_bottom_bar());
         assert!(widgets.console_sheet.can_open());
+        widgets.window.present();
+        let ctx = glib::MainContext::default();
+        for _ in 0..40 {
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            if widgets.console_sheet.bottom_bar_height() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            widgets.console_sheet.bottom_bar_height() > 0,
+            "revealed console bottom bar must allocate positive height"
+        );
+        assert_eq!(
+            widgets.detail_view_stack.margin_bottom(),
+            widgets.console_sheet.bottom_bar_height(),
+            "detail_view_stack margin-bottom must stay bound to console_sheet bottom-bar-height"
+        );
 
         // Log lines while collapsed update console_line preview; opening BottomSheet populates console_full.
         super::record_console_output(&console, &widgets, "dnf", "Loading metadata", false);
@@ -6362,6 +6454,135 @@ mod tests {
             warnings: Vec::new(),
         };
         assert_eq!(single_plan.summary_banner_title(), "Clean up 1 unused item");
+
+        // 4) Run Log Preferences: file transparency, toggle, smart retention trim prompt,
+        //    Cancel / Keep for Now / inline Trim Now / Clear confirmation.
+        {
+            use fedora_updater::run_log::{
+                self, RunKind, RunLogEntry, SourceRunStatus, SourceRunSummary,
+                RUN_LOG_SCHEMA_VERSION,
+            };
+            use super::super::preferences::{build_preferences_dialog_with_log, RunLogPrefsUpdate};
+
+            let tmp = tempfile::tempdir().expect("tempdir for run log UI test");
+            let log_path = tmp.path().join("runs.jsonl");
+            let now = 1_800_000_000i64;
+            let day = 86_400i64;
+            let make_entry = |ts: i64| RunLogEntry {
+                v: RUN_LOG_SCHEMA_VERSION,
+                ts,
+                app_version: "0.6.1".into(),
+                kind: RunKind::Check,
+                duration_ms: 1200,
+                apply_mode: None,
+                sources: vec![SourceRunSummary {
+                    source: "dnf".into(),
+                    backend: "dnf5daemon".into(),
+                    status: SourceRunStatus::Ok,
+                    duration_ms: 900,
+                    items: 5,
+                    security: 1,
+                    bytes: 1_000_000,
+                    retried: false,
+                    fallback: false,
+                    dnf: None,
+                    note: None,
+                }],
+                needs_reboot: false,
+            };
+            // 305-day-old entry (275 extra days beyond a 30-day limit) + 5-day-old entry.
+            run_log::append_and_maintain(&log_path, &make_entry(now - 305 * day), 365, None, now - 305 * day)
+                .unwrap();
+            run_log::append_and_maintain(&log_path, &make_entry(now - 5 * day), 365, None, now - 5 * day)
+                .unwrap();
+
+            let log_prefs = super::super::prefs::UiPrefs {
+                log_retention_days: 365,
+                ..Default::default()
+            };
+            let updates: Rc<RefCell<Vec<RunLogPrefsUpdate>>> = Rc::new(RefCell::new(Vec::new()));
+            let updates_cb = updates.clone();
+            let handle = build_preferences_dialog_with_log(
+                &log_prefs,
+                &avail,
+                Some(log_path.clone()),
+                Rc::new(move || now),
+                |_, _| {},
+                |_| {},
+                move |u| updates_cb.borrow_mut().push(u),
+            );
+            handle.dialog.present(Some(&widgets.window));
+
+            // Row explicitly exposes file path and current footprint.
+            let initial_sub = handle
+                .run_log_file_row
+                .subtitle()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            assert!(initial_sub.contains("runs.jsonl"), "subtitle must show path: {initial_sub}");
+            assert!(initial_sub.contains("2 runs"), "subtitle must show count: {initial_sub}");
+            assert!(!handle.run_log_trim_button.get_visible());
+            assert!(handle.run_log_clear_button.is_sensitive());
+
+            // Enable/Disable toggle disables retention ComboRow and shows Paused without deleting file.
+            handle.run_log_switch.set_active(false);
+            assert!(!handle.run_log_retention_row.is_sensitive());
+            assert!(log_path.exists());
+            let paused_sub = handle
+                .run_log_file_row
+                .subtitle()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            assert!(paused_sub.contains("Paused"), "disabled log should note Paused: {paused_sub}");
+            handle.run_log_switch.set_active(true);
+            assert!(handle.run_log_retention_row.is_sensitive());
+
+            // Lowering 1 year (index 3) -> 30 days (index 0) prompts with exact 275 extra days & path.
+            assert_eq!(handle.run_log_retention_row.selected(), 3);
+            handle.run_log_retention_row.set_selected(0);
+            let trim_dlg = handle
+                .last_trim_dialog
+                .borrow()
+                .clone()
+                .expect("lowering retention with older entries must show trim dialog");
+            let body = trim_dlg.body().to_string();
+            assert!(body.contains("runs.jsonl"), "trim dialog must name file: {body}");
+            assert!(body.contains("275 extra days"), "trim dialog must report 275 extra days: {body}");
+
+            // Cancel reverts dropdown back to 1 year (index 3) and leaves file intact.
+            trim_dlg.emit_by_name::<()>("response", &[&"cancel"]);
+            assert_eq!(handle.run_log_retention_row.selected(), 3);
+            assert_eq!(run_log::read_recent_runs(&log_path, 10).len(), 2);
+
+            // Lower again -> Keep for Now saves 30d + preserve_before_ts and reveals inline Trim Now.
+            handle.run_log_retention_row.set_selected(0);
+            let trim_dlg2 = handle.last_trim_dialog.borrow().clone().unwrap();
+            trim_dlg2.emit_by_name::<()>("response", &[&"keep"]);
+            let last_u = updates.borrow().last().copied().unwrap();
+            assert_eq!(last_u.retention_days, 30);
+            assert!(last_u.preserve_before_ts.is_some());
+            assert_eq!(run_log::read_recent_runs(&log_path, 10).len(), 2);
+            assert!(handle.run_log_trim_button.get_visible());
+
+            // Clicking inline Trim Now chops older entry cleanly and clears preserve marker.
+            handle.run_log_trim_button.emit_clicked();
+            let last_u2 = updates.borrow().last().copied().unwrap();
+            assert_eq!(last_u2.preserve_before_ts, None);
+            assert_eq!(run_log::read_recent_runs(&log_path, 10).len(), 1);
+            assert!(!handle.run_log_trim_button.get_visible());
+
+            // Clear button prompts with exact file path and deletes log on confirmation.
+            handle.run_log_clear_button.emit_clicked();
+            let clear_dlg = handle
+                .last_clear_dialog
+                .borrow()
+                .clone()
+                .expect("clear button must show confirmation dialog");
+            assert!(clear_dlg.body().contains("runs.jsonl"));
+            clear_dlg.emit_by_name::<()>("response", &[&"clear"]);
+            assert!(!log_path.exists());
+            assert!(!handle.run_log_clear_button.is_sensitive());
+        }
 
         gtk::prelude::GtkWindowExt::destroy(&widgets.window);
     }

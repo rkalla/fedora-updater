@@ -14,6 +14,7 @@ pub mod orchestrator;
 pub mod presenter;
 pub mod privilege;
 pub mod release_upgrade;
+pub mod run_log;
 pub mod state;
 
 pub use console::{ConsoleBuffer, ConsoleDelta};

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use fedora_updater::backend::hooks::CustomHook;
 use fedora_updater::model::UpdateSource;
 use fedora_updater::orchestrator::SourceConfig;
+use fedora_updater::run_log::{normalize_retention_days, DEFAULT_LOG_RETENTION_DAYS};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_WINDOW_WIDTH: i32 = 960;
@@ -32,6 +33,14 @@ fn normalize_key_set(keys: BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_log_retention_days() -> u32 {
+    DEFAULT_LOG_RETENTION_DAYS
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -44,6 +53,12 @@ pub struct UiPrefs {
     pub enabled_opt_in_sources: BTreeSet<String>,
     #[serde(default)]
     pub custom_hooks: Vec<CustomHook>,
+    #[serde(default = "default_true")]
+    pub run_log_enabled: bool,
+    #[serde(default = "default_log_retention_days")]
+    pub log_retention_days: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_preserve_before_ts: Option<i64>,
 }
 
 impl Default for UiPrefs {
@@ -55,13 +70,16 @@ impl Default for UiPrefs {
             disabled_sources: BTreeSet::new(),
             enabled_opt_in_sources: BTreeSet::new(),
             custom_hooks: Vec::new(),
+            run_log_enabled: true,
+            log_retention_days: DEFAULT_LOG_RETENTION_DAYS,
+            log_preserve_before_ts: None,
         }
     }
 }
 
 impl UiPrefs {
     /// Clamp out-of-range dimensions back to Observatory defaults while keeping
-    /// the sidebar toggle, source keys, and normalized user hooks intact.
+    /// the sidebar toggle, source keys, log retention, and normalized user hooks intact.
     pub fn normalized(self) -> Self {
         let window_width =
             if (MIN_WINDOW_WIDTH..=MAX_WINDOW_EXTENT).contains(&self.window_width) {
@@ -88,6 +106,9 @@ impl UiPrefs {
             disabled_sources: normalize_key_set(self.disabled_sources),
             enabled_opt_in_sources: normalize_key_set(self.enabled_opt_in_sources),
             custom_hooks,
+            run_log_enabled: self.run_log_enabled,
+            log_retention_days: normalize_retention_days(self.log_retention_days),
+            log_preserve_before_ts: self.log_preserve_before_ts.filter(|&ts| ts > 0),
         }
     }
 
@@ -281,6 +302,7 @@ mod tests {
             disabled_sources: BTreeSet::new(),
             enabled_opt_in_sources: BTreeSet::new(),
             custom_hooks: Vec::new(),
+            ..Default::default()
         };
         prefs.set_source_enabled("firmware", false);
         prefs.set_source_enabled("toolbx", true);
@@ -319,6 +341,7 @@ mod tests {
                 disabled_sources: BTreeSet::new(),
                 enabled_opt_in_sources: BTreeSet::new(),
                 custom_hooks: Vec::new(),
+                ..Default::default()
             }
         );
 
@@ -337,6 +360,7 @@ mod tests {
                 disabled_sources: BTreeSet::new(),
                 enabled_opt_in_sources: BTreeSet::new(),
                 custom_hooks: Vec::new(),
+                ..Default::default()
             }
         );
     }
@@ -414,6 +438,7 @@ mod tests {
                 apply_command: "cargo install-update -a".into(),
                 enabled: true,
             }],
+            ..Default::default()
         };
 
         assert!(!save_if_enabled(Some(&path), &custom, true));
@@ -498,9 +523,32 @@ mod tests {
         assert!(!loaded.is_source_enabled("firmware"));
         assert!(loaded.is_source_enabled("toolbx"));
         assert!(loaded.custom_hooks.is_empty());
+        assert!(loaded.run_log_enabled);
+        assert_eq!(loaded.log_retention_days, DEFAULT_LOG_RETENTION_DAYS);
+        assert_eq!(loaded.log_preserve_before_ts, None);
 
         save_to(&path, &loaded).expect("save pruned prefs");
         let reloaded = load_from(&path);
         assert_eq!(reloaded, loaded);
+    }
+
+    #[test]
+    fn run_log_preferences_persist_and_clamp_out_of_range_retention() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ui.json");
+        let custom = UiPrefs {
+            run_log_enabled: false,
+            log_retention_days: 99_999,
+            log_preserve_before_ts: Some(1_790_000_000),
+            ..Default::default()
+        };
+        save_to(&path, &custom).expect("save run log prefs");
+        let loaded = load_from(&path);
+        assert!(!loaded.run_log_enabled);
+        assert_eq!(
+            loaded.log_retention_days,
+            fedora_updater::run_log::MAX_LOG_RETENTION_DAYS
+        );
+        assert_eq!(loaded.log_preserve_before_ts, Some(1_790_000_000));
     }
 }

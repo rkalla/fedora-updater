@@ -413,6 +413,7 @@ unsafe fn query_raw(user: bool) -> Result<RawQueryResult, String> {
         if ran == glib::ffi::GTRUE {
             // The ready handler failed to abort. Stop anything still in flight.
             gtk::gio::ffi::g_cancellable_cancel(cancellable.as_ptr());
+            eprintln!("[fedora-updater] libflatpak check transaction continued past ready-pre-auth");
             add_error =
                 Some("flatpak transaction continued past ready-pre-auth during check".into());
             if !error.is_null() {
@@ -420,6 +421,7 @@ unsafe fn query_raw(user: bool) -> Result<RawQueryResult, String> {
             }
         } else if !capture.saw_ready {
             let message = take_error(error);
+            eprintln!("[fedora-updater] libflatpak ready-pre-auth did not fire during check: {message}");
             if add_error.is_none() {
                 add_error = Some(message);
             }

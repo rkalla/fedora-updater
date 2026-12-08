@@ -1060,6 +1060,7 @@ pub struct IssueDiagnostics {
     pub custom_hooks_enabled: usize,
     pub phase_summary: String,
     pub activity_log_lines: usize,
+    pub recent_runs: Vec<crate::run_log::RunLogEntry>,
 }
 
 /// Format [`IssueDiagnostics`] as copy-ready Markdown for GitHub issue reports.
@@ -1118,7 +1119,7 @@ pub fn format_issue_diagnostics(diag: &IssueDiagnostics) -> String {
         "lines"
     };
 
-    [
+    let mut out = [
         "### System & App Information".to_string(),
         format!("- **Fedora Updater:** {app_line}"),
         format!("- **OS:** {os_name} ({})", diag.host.arch),
@@ -1133,7 +1134,13 @@ pub fn format_issue_diagnostics(diag: &IssueDiagnostics) -> String {
             diag.phase_summary, diag.activity_log_lines
         ),
     ]
-    .join("\n")
+    .join("\n");
+
+    if let Some(recent_md) = crate::run_log::format_recent_runs_markdown(&diag.recent_runs) {
+        out.push_str("\n\n");
+        out.push_str(&recent_md);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2422,6 +2429,7 @@ mod tests {
             custom_hooks_enabled: 2,
             phase_summary: "Ready (3 pending, 0 warnings)".into(),
             activity_log_lines: 42,
+            recent_runs: Vec::new(),
         };
 
         let formatted = format_issue_diagnostics(&diag);
