@@ -50,7 +50,7 @@ body:
     attributes:
       label: Fedora Updater version
       description: Output of `fedora-updater --version`, the About dialog version, or git commit (`git rev-parse --short HEAD`).
-      placeholder: fedora-updater 0.6.1
+      placeholder: fedora-updater 0.6.5
     validations:
       required: true
 
