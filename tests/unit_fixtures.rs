@@ -528,19 +528,19 @@ fn gnome_extensions_fixtures_cover_filtering_metadata_and_install_replies() {
     // 4. Canonical InstallRemoteExtension replies fixture
     let replies = read_fixture_value("gnome_extensions/install_replies.json");
     for case in replies["replies"].as_array().expect("replies array") {
-        let uuid = case["uuid"].as_str().expect("uuid");
+        let extension_id = case["uuid"].as_str().expect("uuid");
         let ok = case["ok"].as_bool().expect("ok");
         let raw_reply = case["reply"].as_str().expect("reply").to_string();
         let reply = if ok { Ok(raw_reply) } else { Err(raw_reply) };
-        let res = interpret_install_reply(uuid, reply);
+        let res = interpret_install_reply(extension_id, reply);
         if case["expected_ok"].as_bool().expect("expected_ok") {
-            assert!(res.is_ok(), "{uuid} should succeed");
+            assert!(res.is_ok(), "{extension_id} should succeed");
         } else {
             let err = res.expect_err("reply should fail");
             let expected_sub = case["expected_contains"].as_str().expect("expected_contains");
             assert!(
                 err.contains(expected_sub),
-                "{uuid} error `{err}` should contain `{expected_sub}`"
+                "{extension_id} error `{err}` should contain `{expected_sub}`"
             );
         }
     }

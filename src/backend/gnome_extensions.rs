@@ -557,26 +557,31 @@ pub fn extension_uuids_from_packages(packages: &[Package]) -> Vec<String> {
 }
 
 /// Map `InstallRemoteExtension(uuid)` D-Bus reply or error into `Ok(())` / actionable `Err`.
-pub fn interpret_install_reply(uuid: &str, reply: Result<String, String>) -> Result<(), String> {
+pub fn interpret_install_reply(
+    extension_id: &str,
+    reply: Result<String, String>,
+) -> Result<(), String> {
     match reply {
         Ok(status) => {
             let trimmed = status.trim();
             if trimmed.eq_ignore_ascii_case("successful") {
                 Ok(())
             } else if trimmed.eq_ignore_ascii_case("cancelled") {
-                Err(format!("Installation cancelled for {uuid}"))
+                Err(format!("Installation cancelled for {extension_id}"))
             } else if trimmed.is_empty() {
-                Err(format!("Empty reply installing {uuid}"))
+                Err(format!("Empty reply installing {extension_id}"))
             } else {
-                Err(format!("Unexpected reply installing {uuid}: {trimmed}"))
+                Err(format!(
+                    "Unexpected reply installing {extension_id}: {trimmed}"
+                ))
             }
         }
         Err(err) => {
             let detail = err.trim();
             if detail.is_empty() {
-                Err(format!("Failed to install {uuid}"))
+                Err(format!("Failed to install {extension_id}"))
             } else {
-                Err(format!("Failed to install {uuid}: {detail}"))
+                Err(format!("Failed to install {extension_id}: {detail}"))
             }
         }
     }
