@@ -19,7 +19,8 @@ use libadwaita::{
 
 use fedora_updater::backend::cleanup::{CleanupPlan, CleanupSource};
 use fedora_updater::backend::hooks::CustomHook;
-use fedora_updater::backend::{dnf, dnf_dbus, fwupd_dbus, gnome_extensions, rpm_ostree};
+use fedora_updater::backend::logind::{RebootProbe, RebootWatcherHandle};
+use fedora_updater::backend::{dnf, dnf_dbus, fwupd_dbus, gnome_extensions, logind, rpm_ostree};
 use fedora_updater::console::ConsoleBuffer;
 use fedora_updater::model::{
     format_bytes, ApplyMode, AuthPurpose, DetailView, IdleScreen, Package, PackageStatus,
@@ -39,10 +40,11 @@ use fedora_updater::presenter::{
     done_header_subtitle_for_packages, fail_retry_label, format_issue_diagnostics,
     has_completed_gnome_extensions, history_subtitle, idle_chrome, now_playing_subtitle,
     now_playing_title, phase_completion_notification, phase_diagnostic_summary, pipeline_stage,
-    quiet_ui, ready_banner_title, reboot_trigger_summary, run_heading, running_progress_captions,
-    selection_summary_text, source_summary_line, window_header, DesktopNotification, HeaderView,
-    HostEnvironment, IssueDiagnostics, PipelineStage, QuietInput, AUTH_DESCRIPTION,
-    COMPLETION_NOTIFICATION_ID, GNOME_EXT_RELOGIN_NOTE,
+    quiet_ui, ready_banner_title, reboot_card_chrome, reboot_ready_notification, run_heading,
+    running_progress_captions, selection_summary_text, source_summary_line, window_header,
+    DesktopNotification, HeaderView, HostEnvironment, IssueDiagnostics, PipelineStage, QuietInput,
+    RebootCardStyle, RebootMonitorState, AUTH_DESCRIPTION, COMPLETION_NOTIFICATION_ID,
+    GNOME_EXT_RELOGIN_NOTE,
 };
 use fedora_updater::privilege::{
     dnf_daemon_is_running, kill_recorded_helper, kill_recorded_local_command,
@@ -328,7 +330,12 @@ struct Widgets {
     done_summary_clamp: libadwaita::Clamp,
     done_summary_detail: Label,
     done_reboot_clamp: libadwaita::Clamp,
+    done_reboot_card: gtk::Box,
+    done_reboot_leading_stack: Stack,
+    done_reboot_icon: gtk::Image,
+    done_reboot_title: Label,
     done_reboot_detail: Label,
+    done_reboot_cancel_btn: Button,
     done_reboot_btn: Button,
     done_problem_banner: Banner,
     done_installed_header_clamp: libadwaita::Clamp,
@@ -342,7 +349,10 @@ struct Widgets {
     last_output: Cell<Option<Instant>>,
     cache_cursor: RefCell<Option<(PathBuf, u64)>>,
     notification_sent: Cell<bool>,
-    reboot_blocker_detail: RefCell<Option<String>>,
+    last_notification_title: RefCell<Option<String>>,
+    reboot_monitor: RefCell<RebootMonitorState>,
+    reboot_watcher: RefCell<Option<RebootWatcherHandle>>,
+    reboot_watcher_gen: Cell<u64>,
 }
 
 fn set_accessible_label(widget: &impl IsA<gtk::Accessible>, label: &str) {
@@ -544,7 +554,12 @@ fn widgets_from_builder(builder: &Builder, window: ApplicationWindow) -> Rc<Widg
         done_summary_clamp: obj(builder, "done_summary_clamp"),
         done_summary_detail: obj(builder, "done_summary_detail"),
         done_reboot_clamp: obj(builder, "done_reboot_clamp"),
+        done_reboot_card: obj(builder, "done_reboot_card"),
+        done_reboot_leading_stack: obj(builder, "done_reboot_leading_stack"),
+        done_reboot_icon: obj(builder, "done_reboot_icon"),
+        done_reboot_title: obj(builder, "done_reboot_title"),
         done_reboot_detail: obj(builder, "done_reboot_detail"),
+        done_reboot_cancel_btn: obj(builder, "done_reboot_cancel_btn"),
         done_reboot_btn: obj(builder, "done_reboot_btn"),
         done_problem_banner: obj(builder, "done_problem_banner"),
         done_installed_header_clamp: obj(builder, "done_installed_header_clamp"),
@@ -556,7 +571,10 @@ fn widgets_from_builder(builder: &Builder, window: ApplicationWindow) -> Rc<Widg
         last_output: Cell::new(None),
         cache_cursor: RefCell::new(None),
         notification_sent: Cell::new(false),
-        reboot_blocker_detail: RefCell::new(None),
+        last_notification_title: RefCell::new(None),
+        reboot_monitor: RefCell::new(RebootMonitorState::default()),
+        reboot_watcher: RefCell::new(None),
+        reboot_watcher_gen: Cell::new(0),
     })
 }
 
@@ -847,6 +865,7 @@ fn apply_preview_config(cfg: &preview::PreviewConfig, w: &Widgets) {
         w.prefs.borrow_mut().custom_hooks = cfg.sample_custom_hooks.clone();
     }
     *w.cleanup_plan.borrow_mut() = cfg.sample_cleanup.clone();
+    *w.reboot_monitor.borrow_mut() = cfg.sample_reboot_monitor.clone();
 }
 
 pub fn build(app: &Application) {
@@ -1111,6 +1130,15 @@ pub fn build(app: &Application) {
             run_systemctl_reboot(tx.clone());
         });
     }
+    {
+        let state = state.clone();
+        let console = console.clone();
+        let widgets = widgets.clone();
+        let cancel_btn = widgets.done_reboot_cancel_btn.clone();
+        cancel_btn.connect_clicked(move |_| {
+            cancel_pending_auto_reboot(&state, &console, &widgets);
+        });
+    }
 
     {
         let state = state.clone();
@@ -1153,6 +1181,7 @@ pub fn build(app: &Application) {
         let widgets = widgets.clone();
         window.connect_close_request(move |_| {
             flush_prefs_on_close(&widgets);
+            stop_reboot_monitor(&widgets);
             cancel_cleanup_work(&widgets);
             cancel_background_work();
             release_privileges();
@@ -1931,7 +1960,7 @@ fn prepare_for_operation(
     widgets: &Widgets,
 ) {
     cancel_cleanup_work(widgets);
-    *widgets.reboot_blocker_detail.borrow_mut() = None;
+    stop_reboot_monitor(widgets);
     close_inspector(widgets);
     reset_filters(widgets, 0);
     widgets.detail_view.set(DetailView::Updates);
@@ -2153,6 +2182,7 @@ fn maybe_send_completion_notification(
         g_notif.set_body(Some(&notif.body));
         app.send_notification(Some(notif.id), &g_notif);
     }
+    *w.last_notification_title.borrow_mut() = Some(notif.title);
     w.notification_sent.set(true);
     true
 }
@@ -2161,40 +2191,105 @@ fn withdraw_completion_notification(w: &Widgets) {
     if let Some(app) = w.window.application() {
         app.withdraw_notification(COMPLETION_NOTIFICATION_ID);
     }
+    *w.last_notification_title.borrow_mut() = None;
     w.notification_sent.set(false);
 }
 
-fn spawn_reboot_preflight(
+fn stop_reboot_monitor(w: &Widgets) {
+    w.reboot_watcher_gen
+        .set(w.reboot_watcher_gen.get().wrapping_add(1));
+    if let Some(handle) = w.reboot_watcher.borrow_mut().take() {
+        handle.stop();
+    }
+    *w.reboot_monitor.borrow_mut() = RebootMonitorState::default();
+}
+
+fn cancel_pending_auto_reboot(
+    state: &Rc<RefCell<AppState>>,
+    console: &Rc<RefCell<ConsoleBuffer>>,
+    widgets: &Widgets,
+) -> bool {
+    let cancelled = widgets.reboot_monitor.borrow_mut().cancel_auto_reboot();
+    if cancelled {
+        widgets
+            .toast
+            .add_toast(Toast::new("Automatic restart cancelled"));
+        render(&state.borrow(), &console.borrow(), widgets);
+    }
+    cancelled
+}
+
+fn apply_reboot_probe(
+    state: &Rc<RefCell<AppState>>,
+    console: &Rc<RefCell<ConsoleBuffer>>,
+    widgets: &Widgets,
+    probe: RebootProbe,
+    on_auto_reboot: impl FnOnce(bool),
+) {
+    let packages = {
+        let borrowed = state.borrow();
+        let Phase::Done { packages, .. } = &borrowed.phase else {
+            return;
+        };
+        packages.clone()
+    };
+
+    let (effects, saw_waiting) = {
+        let mut monitor = widgets.reboot_monitor.borrow_mut();
+        let effects = monitor.apply_probe(probe);
+        (effects, monitor.saw_waiting)
+    };
+
+    render(&state.borrow(), &console.borrow(), widgets);
+
+    if effects.notify_ready {
+        maybe_send_completion_notification(widgets, Some(reboot_ready_notification(&packages)));
+    }
+    if effects.trigger_auto_reboot {
+        on_auto_reboot(saw_waiting);
+    }
+}
+
+fn start_reboot_monitor(
     state: &Rc<RefCell<AppState>>,
     console: &Rc<RefCell<ConsoleBuffer>>,
     widgets: &Rc<Widgets>,
+    worker_tx: &async_channel::Sender<WorkerMsg>,
+    auto_reboot: bool,
 ) {
     if preview::initial_config().is_some() {
         return;
     }
-    let (tx, rx) = async_channel::bounded::<Option<String>>(1);
-    std::thread::spawn(move || {
-        let detail = match fedora_updater::backend::logind::query_reboot_preflight() {
-            fedora_updater::backend::NativeOutcome::Handled(Ok(pf)) => pf.blocking_detail(),
-            _ => None,
-        };
-        let _ = tx.send_blocking(detail);
-    });
+    stop_reboot_monitor(widgets);
+    if auto_reboot {
+        widgets.reboot_monitor.borrow_mut().arm_auto_reboot();
+    }
+    let gen = widgets.reboot_watcher_gen.get();
+    let (probe_tx, probe_rx) = async_channel::bounded::<RebootProbe>(8);
+    let handle = logind::spawn_reboot_watcher(probe_tx);
+    *widgets.reboot_watcher.borrow_mut() = Some(handle);
+
     let state = state.clone();
     let console = console.clone();
     let widgets = widgets.clone();
+    let worker_tx = worker_tx.clone();
     glib::spawn_future_local(async move {
-        if let Ok(detail) = rx.recv().await {
-            *widgets.reboot_blocker_detail.borrow_mut() = detail;
-            if matches!(
-                state.borrow().phase,
-                Phase::Done {
-                    needs_reboot: true,
-                    ..
-                }
-            ) {
-                render(&state.borrow(), &console.borrow(), &widgets);
+        while let Ok(probe) = probe_rx.recv().await {
+            if widgets.reboot_watcher_gen.get() != gen {
+                break;
             }
+            if !matches!(state.borrow().phase, Phase::Done { .. }) {
+                break;
+            }
+            apply_reboot_probe(&state, &console, &widgets, probe, |waited| {
+                let toast_msg = if waited {
+                    "Background tasks finished. Rebooting…"
+                } else {
+                    "Updates installed. Rebooting…"
+                };
+                widgets.toast.add_toast(Toast::new(toast_msg));
+                run_systemctl_reboot(worker_tx.clone());
+            });
         }
     });
 }
@@ -2217,13 +2312,8 @@ fn handle_worker(
         msg,
         || begin_apply(state, console, widgets, tx.clone()),
         || spawn_release_lookup(state, console, widgets),
-        || spawn_reboot_preflight(state, console, widgets),
-        || {
-            widgets
-                .toast
-                .add_toast(Toast::new("Updates installed. Rebooting…"));
-            run_systemctl_reboot(tx.clone());
-        },
+        || start_reboot_monitor(state, console, widgets, tx, false),
+        || start_reboot_monitor(state, console, widgets, tx, true),
     );
     if check_or_apply_done
         && matches!(
@@ -3078,14 +3168,14 @@ fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
     if !matches!(state.phase, Phase::Running(_)) {
         w.progress_ring.set_progress(None, false);
     }
-    if !matches!(
-        state.phase,
-        Phase::Done {
-            needs_reboot: true,
-            ..
+    let keep_reboot_monitor = match &state.phase {
+        Phase::Done { needs_reboot, .. } => {
+            *needs_reboot || w.reboot_monitor.borrow().auto_reboot_requested
         }
-    ) {
-        *w.reboot_blocker_detail.borrow_mut() = None;
+        _ => false,
+    };
+    if !keep_reboot_monitor {
+        stop_reboot_monitor(w);
     }
     let elapsed = state
         .stopwatch
@@ -3266,23 +3356,52 @@ fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
             }
             w.done_summary_detail
                 .set_text(&done_clean_summary_for_packages(upgraded, packages, duration));
-            w.done_summary_clamp.set_visible(!*needs_reboot && *failed == 0);
-            let base_reboot = reboot_trigger_summary(packages);
-            let blocker = w.reboot_blocker_detail.borrow().clone();
-            let reboot_text = match blocker {
-                Some(b) if *needs_reboot => format!("{base_reboot}\n{b}"),
-                _ => base_reboot,
-            };
-            w.done_reboot_detail.set_text(&reboot_text);
-            w.done_reboot_clamp.set_visible(*needs_reboot);
+            let monitor = w.reboot_monitor.borrow().clone();
+            let show_reboot_card = monitor.should_show_card(*needs_reboot);
+            w.done_summary_clamp
+                .set_visible(!show_reboot_card && *failed == 0);
+            let reboot_chrome = reboot_card_chrome(packages, &monitor);
+            match reboot_chrome.style {
+                RebootCardStyle::Amber => {
+                    w.done_reboot_card.remove_css_class("reboot-card-ready");
+                    w.done_reboot_card.add_css_class("reboot-card");
+                }
+                RebootCardStyle::Ready => {
+                    w.done_reboot_card.remove_css_class("reboot-card");
+                    w.done_reboot_card.add_css_class("reboot-card-ready");
+                }
+            }
+            w.done_reboot_leading_stack.set_visible_child_name(
+                if reboot_chrome.show_spinner {
+                    "spinner"
+                } else {
+                    "icon"
+                },
+            );
+            w.done_reboot_icon
+                .set_icon_name(Some(reboot_chrome.icon_name));
+            w.done_reboot_icon.remove_css_class("warning");
+            w.done_reboot_icon.remove_css_class("success");
+            w.done_reboot_icon
+                .add_css_class(reboot_chrome.icon_css_class);
+            w.done_reboot_title.set_text(reboot_chrome.title);
+            w.done_reboot_detail.set_text(&reboot_chrome.detail);
+            w.done_reboot_cancel_btn
+                .set_visible(reboot_chrome.show_cancel_auto);
+            w.done_reboot_btn.set_visible(reboot_chrome.reboot_visible);
+            w.done_reboot_btn
+                .set_sensitive(reboot_chrome.reboot_sensitive);
+            w.done_reboot_clamp.set_visible(show_reboot_card);
 
             w.done_retry_btn.set_visible(*failed > 0);
             w.done_reboot_btn.remove_css_class("suggested-action");
             w.done_retry_btn.remove_css_class("suggested-action");
             w.done_btn.remove_css_class("suggested-action");
             w.done_btn.remove_css_class("pill");
-            if *needs_reboot {
-                w.done_reboot_btn.add_css_class("suggested-action");
+            if show_reboot_card {
+                if reboot_chrome.reboot_suggested {
+                    w.done_reboot_btn.add_css_class("suggested-action");
+                }
             } else if *failed > 0 {
                 w.done_retry_btn.add_css_class("suggested-action");
             } else {
@@ -4659,23 +4778,229 @@ mod tests {
         assert!(widgets.done_reboot_btn.has_css_class("suggested-action"));
         assert_eq!(widgets.done_queue.total_count(), 2);
 
-        // Simulated reboot pre-flight blocker surfaces cleanly on done_reboot_detail.
-        *widgets.reboot_blocker_detail.borrow_mut() = Some(
-            "Restart is currently blocked by Steam (Finishing cloud sync). Wait for it to finish, then try again."
-                .into(),
+        // Live reboot readiness transitions through apply_reboot_probe:
+        // 1) Initial Recommended state: amber .reboot-card, system-reboot-symbolic, enabled suggested-action.
+        assert!(widgets.done_reboot_card.has_css_class("reboot-card"));
+        assert!(!widgets.done_reboot_card.has_css_class("reboot-card-ready"));
+        assert_eq!(
+            widgets
+                .done_reboot_leading_stack
+                .visible_child_name()
+                .as_deref(),
+            Some("icon")
         );
-        super::render(&state.borrow(), &console.borrow(), &widgets);
+        assert_eq!(
+            widgets.done_reboot_icon.icon_name().as_deref(),
+            Some("system-reboot-symbolic")
+        );
+        assert!(widgets.done_reboot_icon.has_css_class("warning"));
+        assert_eq!(
+            widgets.done_reboot_title.label().as_str(),
+            "Restart Recommended"
+        );
+        assert!(widgets.done_reboot_btn.is_sensitive());
+        assert!(!widgets.done_reboot_cancel_btn.get_visible());
+
+        // 2) Active shutdown blocker -> Waiting: amber .reboot-card, live spinner, disabled button.
+        super::withdraw_completion_notification(&widgets);
+        let steam_blocker = fedora_updater::backend::logind::ShutdownInhibitor {
+            what: "shutdown".into(),
+            who: "Steam".into(),
+            why: "Finishing cloud sync".into(),
+            mode: "block".into(),
+            uid: 1000,
+            pid: 42,
+        };
+        let akmods_blocker = fedora_updater::backend::logind::ShutdownInhibitor {
+            what: "idle:sleep:shutdown".into(),
+            who: "akmods".into(),
+            why: "Akmods Transaction running".into(),
+            mode: "block".into(),
+            uid: 0,
+            pid: 88,
+        };
+        super::apply_reboot_probe(
+            &state,
+            &console,
+            &widgets,
+            fedora_updater::backend::logind::RebootProbe::Preflight(
+                fedora_updater::backend::logind::RebootPreflight::from_raw(
+                    "challenge",
+                    vec![akmods_blocker.clone(), steam_blocker.clone()],
+                ),
+            ),
+            |_| panic!("manual mode must not auto-reboot"),
+        );
+        assert!(widgets.done_reboot_card.has_css_class("reboot-card"));
+        assert!(!widgets.done_reboot_card.has_css_class("reboot-card-ready"));
+        assert_eq!(
+            widgets
+                .done_reboot_leading_stack
+                .visible_child_name()
+                .as_deref(),
+            Some("spinner")
+        );
+        assert_eq!(
+            widgets.done_reboot_title.label().as_str(),
+            "Waiting to Restart"
+        );
+        assert!(widgets.done_reboot_detail.label().contains("akmods"));
         assert!(widgets.done_reboot_detail.label().contains("Steam"));
         assert!(widgets
             .done_reboot_detail
             .label()
             .contains("Finishing cloud sync"));
+        assert!(widgets.done_reboot_btn.get_visible());
+        assert!(!widgets.done_reboot_btn.is_sensitive());
+        assert!(!widgets.done_reboot_btn.has_css_class("suggested-action"));
+        assert!(!widgets.done_reboot_cancel_btn.get_visible());
+        assert!(!widgets.notification_sent.get());
+
+        // 3) Blocker clears (Waiting -> Ready): green .reboot-card-ready, emblem-ok-symbolic + success,
+        // Restart Now re-enabled (suggested-action), and unfocused desktop notification fires.
+        super::apply_reboot_probe(
+            &state,
+            &console,
+            &widgets,
+            fedora_updater::backend::logind::RebootProbe::Preflight(
+                fedora_updater::backend::logind::RebootPreflight::from_raw("yes", vec![]),
+            ),
+            |_| panic!("manual mode must not auto-reboot"),
+        );
+        assert!(!widgets.done_reboot_card.has_css_class("reboot-card"));
+        assert!(widgets.done_reboot_card.has_css_class("reboot-card-ready"));
+        assert_eq!(
+            widgets
+                .done_reboot_leading_stack
+                .visible_child_name()
+                .as_deref(),
+            Some("icon")
+        );
+        assert_eq!(
+            widgets.done_reboot_icon.icon_name().as_deref(),
+            Some("emblem-ok-symbolic")
+        );
+        assert!(widgets.done_reboot_icon.has_css_class("success"));
+        assert!(!widgets.done_reboot_icon.has_css_class("warning"));
+        assert_eq!(
+            widgets.done_reboot_title.label().as_str(),
+            "Ready to Restart"
+        );
+        assert!(widgets.done_reboot_btn.is_sensitive());
+        assert!(widgets.done_reboot_btn.has_css_class("suggested-action"));
+        assert!(widgets.notification_sent.get());
+        assert_eq!(
+            widgets.last_notification_title.borrow().as_deref(),
+            Some("Ready to Restart")
+        );
+
+        // 4) Disallowed (CanReboot = "no"): no spinner, disabled Restart Now, non-transient detail.
+        super::apply_reboot_probe(
+            &state,
+            &console,
+            &widgets,
+            fedora_updater::backend::logind::RebootProbe::Preflight(
+                fedora_updater::backend::logind::RebootPreflight::from_raw("no", vec![]),
+            ),
+            |_| panic!("disallowed must not auto-reboot"),
+        );
+        assert!(widgets.done_reboot_card.has_css_class("reboot-card"));
+        assert!(!widgets.done_reboot_card.has_css_class("reboot-card-ready"));
+        assert_eq!(
+            widgets
+                .done_reboot_leading_stack
+                .visible_child_name()
+                .as_deref(),
+            Some("icon")
+        );
+        assert_eq!(
+            widgets.done_reboot_title.label().as_str(),
+            "Restart Unavailable"
+        );
+        assert!(widgets.done_reboot_detail.label().contains("not permitted"));
+        assert!(!widgets.done_reboot_btn.is_sensitive());
+        assert!(!widgets.done_reboot_btn.has_css_class("suggested-action"));
+
+        // 5) Unavailable logind falls back silently to Recommended (enabled Restart Now).
+        super::apply_reboot_probe(
+            &state,
+            &console,
+            &widgets,
+            fedora_updater::backend::logind::RebootProbe::Unavailable("no system bus".into()),
+            |_| panic!("manual mode must not auto-reboot"),
+        );
+        assert_eq!(
+            widgets.done_reboot_title.label().as_str(),
+            "Restart Recommended"
+        );
+        assert!(widgets.done_reboot_btn.is_sensitive());
+        assert!(widgets.done_reboot_btn.has_css_class("suggested-action"));
+
+        // 6) LiveAndReboot deferred auto-reboot + Cancel + auto-trigger on clear.
+        widgets.reboot_monitor.borrow_mut().arm_auto_reboot();
+        let auto_reboots = Rc::new(Cell::new(0usize));
+        {
+            let ar = auto_reboots.clone();
+            super::apply_reboot_probe(
+                &state,
+                &console,
+                &widgets,
+                fedora_updater::backend::logind::RebootProbe::Preflight(
+                    fedora_updater::backend::logind::RebootPreflight::from_raw(
+                        "challenge",
+                        vec![akmods_blocker.clone()],
+                    ),
+                ),
+                move |_| ar.set(ar.get() + 1),
+            );
+        }
+        assert_eq!(auto_reboots.get(), 0);
+        assert!(widgets.done_reboot_cancel_btn.get_visible());
+        assert!(!widgets.done_reboot_btn.get_visible());
+        assert!(widgets
+            .done_reboot_detail
+            .label()
+            .contains("restart automatically"));
+
+        // Cancelling auto-reboot drops back to manual Restart Now (still disabled while blocked).
+        assert!(super::cancel_pending_auto_reboot(&state, &console, &widgets));
+        assert!(!widgets.done_reboot_cancel_btn.get_visible());
+        assert!(widgets.done_reboot_btn.get_visible());
+        assert!(!widgets.done_reboot_btn.is_sensitive());
+
+        // Re-arming auto-reboot while blocked and then clearing triggers auto-reboot immediately.
+        widgets.reboot_monitor.borrow_mut().arm_auto_reboot();
+        super::render(&state.borrow(), &console.borrow(), &widgets);
+        assert!(widgets.done_reboot_cancel_btn.get_visible());
+        let waited_flag = Rc::new(Cell::new(false));
+        {
+            let ar = auto_reboots.clone();
+            let wf = waited_flag.clone();
+            super::apply_reboot_probe(
+                &state,
+                &console,
+                &widgets,
+                fedora_updater::backend::logind::RebootProbe::Preflight(
+                    fedora_updater::backend::logind::RebootPreflight::from_raw("yes", vec![]),
+                ),
+                move |waited| {
+                    ar.set(ar.get() + 1);
+                    wf.set(waited);
+                },
+            );
+        }
+        assert_eq!(auto_reboots.get(), 1);
+        assert!(waited_flag.get());
+        assert!(widgets.done_reboot_card.has_css_class("reboot-card-ready"));
 
         // Stale refresh replay (then_apply: true) invokes auto-apply callback cleanly on CheckComplete
         // without emitting a premature Ready notification.
         super::withdraw_completion_notification(&widgets);
         super::dispatch(&state, &console, &widgets, Event::ResetToIdle, false);
-        assert!(widgets.reboot_blocker_detail.borrow().is_none());
+        assert_eq!(
+            *widgets.reboot_monitor.borrow(),
+            super::RebootMonitorState::default()
+        );
         super::dispatch(&state, &console, &widgets, Event::StartCheck { then_apply: true }, false);
         feed(WorkerMsg::SessionStarted);
         feed(WorkerMsg::Event(Event::CheckComplete {
@@ -5294,6 +5619,9 @@ mod tests {
             "running-sparkline",
             "done",
             "done-reboot",
+            "done-reboot-blocked",
+            "done-reboot-auto-blocked",
+            "done-reboot-ready",
             "done-partial",
             "failed",
             "log",
@@ -5366,6 +5694,79 @@ mod tests {
                 "done-reboot" => {
                     assert!(!widgets.done_summary_clamp.get_visible());
                     assert!(widgets.done_reboot_clamp.get_visible());
+                    assert!(widgets.done_reboot_card.has_css_class("reboot-card"));
+                    assert!(!widgets.done_reboot_card.has_css_class("reboot-card-ready"));
+                    assert_eq!(
+                        widgets
+                            .done_reboot_leading_stack
+                            .visible_child_name()
+                            .as_deref(),
+                        Some("icon")
+                    );
+                    assert!(widgets.done_reboot_btn.is_sensitive());
+                    assert!(widgets.done_reboot_btn.has_css_class("suggested-action"));
+                }
+                "done-reboot-blocked" => {
+                    assert!(!widgets.done_summary_clamp.get_visible());
+                    assert!(widgets.done_reboot_clamp.get_visible());
+                    assert!(widgets.done_reboot_card.has_css_class("reboot-card"));
+                    assert!(!widgets.done_reboot_card.has_css_class("reboot-card-ready"));
+                    assert_eq!(
+                        widgets
+                            .done_reboot_leading_stack
+                            .visible_child_name()
+                            .as_deref(),
+                        Some("spinner")
+                    );
+                    assert_eq!(
+                        widgets.done_reboot_title.label().as_str(),
+                        "Waiting to Restart"
+                    );
+                    assert!(widgets.done_reboot_detail.label().contains("akmods"));
+                    assert!(widgets.done_reboot_btn.get_visible());
+                    assert!(!widgets.done_reboot_btn.is_sensitive());
+                    assert!(!widgets.done_reboot_btn.has_css_class("suggested-action"));
+                    assert!(!widgets.done_reboot_cancel_btn.get_visible());
+                }
+                "done-reboot-auto-blocked" => {
+                    assert!(!widgets.done_summary_clamp.get_visible());
+                    assert!(widgets.done_reboot_clamp.get_visible());
+                    assert_eq!(
+                        widgets
+                            .done_reboot_leading_stack
+                            .visible_child_name()
+                            .as_deref(),
+                        Some("spinner")
+                    );
+                    assert!(widgets.done_reboot_cancel_btn.get_visible());
+                    assert!(!widgets.done_reboot_btn.get_visible());
+                    assert!(widgets
+                        .done_reboot_detail
+                        .label()
+                        .contains("restart automatically"));
+                }
+                "done-reboot-ready" => {
+                    assert!(!widgets.done_summary_clamp.get_visible());
+                    assert!(widgets.done_reboot_clamp.get_visible());
+                    assert!(!widgets.done_reboot_card.has_css_class("reboot-card"));
+                    assert!(widgets.done_reboot_card.has_css_class("reboot-card-ready"));
+                    assert_eq!(
+                        widgets
+                            .done_reboot_leading_stack
+                            .visible_child_name()
+                            .as_deref(),
+                        Some("icon")
+                    );
+                    assert_eq!(
+                        widgets.done_reboot_icon.icon_name().as_deref(),
+                        Some("emblem-ok-symbolic")
+                    );
+                    assert!(widgets.done_reboot_icon.has_css_class("success"));
+                    assert_eq!(
+                        widgets.done_reboot_title.label().as_str(),
+                        "Ready to Restart"
+                    );
+                    assert!(widgets.done_reboot_btn.is_sensitive());
                     assert!(widgets.done_reboot_btn.has_css_class("suggested-action"));
                 }
                 "done-partial" => {

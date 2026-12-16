@@ -433,10 +433,20 @@ window.is-dark .done-summary-card {
 
 .reboot-card {
   background-color: alpha(@warning_bg_color, 0.12);
+  transition: background-color 180ms ease;
 }
 
 window.is-dark .reboot-card {
   background-color: alpha(@warning_bg_color, 0.16);
+}
+
+.reboot-card-ready {
+  background-color: alpha(@success_bg_color, 0.08);
+  transition: background-color 180ms ease;
+}
+
+window.is-dark .reboot-card-ready {
+  background-color: alpha(@success_bg_color, 0.13);
 }
 
 .pipeline-row {

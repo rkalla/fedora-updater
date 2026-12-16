@@ -890,7 +890,7 @@ Adw.ApplicationWindow window {
                           margin-top: 12;
                           visible: false;
 
-                          child: Gtk.Box {
+                          child: Gtk.Box done_reboot_card {
                             orientation: vertical;
                             styles ["card", "reboot-card"]
 
@@ -902,11 +902,35 @@ Adw.ApplicationWindow window {
                               margin-start: 18;
                               margin-end: 18;
 
-                              Gtk.Image {
-                                icon-name: "system-reboot-symbolic";
-                                pixel-size: 20;
+                              Gtk.Stack done_reboot_leading_stack {
+                                width-request: 20;
+                                height-request: 20;
                                 valign: center;
-                                styles ["warning"]
+                                halign: center;
+                                transition-type: crossfade;
+                                transition-duration: 150;
+                                hhomogeneous: true;
+                                vhomogeneous: true;
+
+                                Gtk.StackPage {
+                                  name: "icon";
+                                  child: Gtk.Image done_reboot_icon {
+                                    icon-name: "system-reboot-symbolic";
+                                    pixel-size: 20;
+                                    valign: center;
+                                    styles ["warning"]
+                                  };
+                                }
+
+                                Gtk.StackPage {
+                                  name: "spinner";
+                                  child: Adw.Spinner done_reboot_spinner {
+                                    width-request: 20;
+                                    height-request: 20;
+                                    valign: center;
+                                    halign: center;
+                                  };
+                                }
                               }
 
                               Gtk.Box {
@@ -931,10 +955,23 @@ Adw.ApplicationWindow window {
                                 }
                               }
 
-                              Gtk.Button done_reboot_btn {
-                                label: "Restart Now";
+                              Gtk.Box {
+                                orientation: horizontal;
+                                spacing: 8;
                                 valign: center;
-                                styles ["suggested-action"]
+
+                                Gtk.Button done_reboot_cancel_btn {
+                                  label: "Cancel";
+                                  tooltip-text: "Cancel automatic restart";
+                                  visible: false;
+                                  valign: center;
+                                }
+
+                                Gtk.Button done_reboot_btn {
+                                  label: "Restart Now";
+                                  valign: center;
+                                  styles ["suggested-action"]
+                                }
                               }
                             }
                           };

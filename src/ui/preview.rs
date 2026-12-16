@@ -8,11 +8,13 @@ use gtk::prelude::*;
 use fedora_updater::backend::cleanup::{CleanupItem, CleanupPlan, CleanupSource};
 use fedora_updater::backend::dnf_dbus::{HistoryEntry, HistoryPackageChange, HistorySource};
 use fedora_updater::backend::hooks::CustomHook;
+use fedora_updater::backend::logind::ShutdownInhibitor;
 use fedora_updater::console::ConsoleBuffer;
 use fedora_updater::model::{
     parse_size_bytes, AdvisoryKind, ApplyMode, AuthPurpose, DetailView, IdleScreen, Package,
     PackageAdvisory, PackageStatus, RetryAction, RunPass, Stopwatch, UpdateSource,
 };
+use fedora_updater::presenter::{RebootMonitorState, RebootReadiness};
 use fedora_updater::state::{AppState, Phase, RunningState};
 
 #[derive(Debug, Clone)]
@@ -27,6 +29,7 @@ pub struct PreviewConfig {
     pub sample_throughput: Vec<(f64, u64, u64)>,
     pub sample_cleanup: Option<CleanupPlan>,
     pub sample_custom_hooks: Vec<CustomHook>,
+    pub sample_reboot_monitor: RebootMonitorState,
 }
 
 pub fn initial_config() -> Option<PreviewConfig> {
@@ -107,6 +110,7 @@ pub fn config_for(phase: &str) -> PreviewConfig {
     let mut sample_throughput = Vec::new();
     let mut sample_cleanup = None;
     let mut sample_custom_hooks = Vec::new();
+    let mut sample_reboot_monitor = RebootMonitorState::default();
 
     state.phase = match phase {
         "idle" => Phase::Idle(IdleScreen::Fresh),
@@ -256,6 +260,87 @@ pub fn config_for(phase: &str) -> PreviewConfig {
             failed: 0,
             failure_reasons: vec![],
         },
+        "done-reboot-blocked" => {
+            sample_reboot_monitor = RebootMonitorState {
+                readiness: RebootReadiness::Waiting {
+                    blockers: vec![ShutdownInhibitor {
+                        what: "idle:sleep:shutdown".into(),
+                        who: "akmods".into(),
+                        why: "Akmods Transaction running".into(),
+                        mode: "block".into(),
+                        uid: 0,
+                        pid: 4102,
+                    }],
+                },
+                saw_waiting: true,
+                auto_reboot_armed: false,
+                auto_reboot_requested: false,
+            };
+            Phase::Done {
+                packages: sample_packages(false)
+                    .into_iter()
+                    .map(|mut p| {
+                        p.status = PackageStatus::Completed;
+                        p
+                    })
+                    .collect(),
+                duration: "6m 42s".into(),
+                needs_reboot: true,
+                failed: 0,
+                failure_reasons: vec![],
+            }
+        }
+        "done-reboot-auto-blocked" => {
+            sample_reboot_monitor = RebootMonitorState {
+                readiness: RebootReadiness::Waiting {
+                    blockers: vec![ShutdownInhibitor {
+                        what: "idle:sleep:shutdown".into(),
+                        who: "akmods".into(),
+                        why: "Akmods Transaction running".into(),
+                        mode: "block".into(),
+                        uid: 0,
+                        pid: 4102,
+                    }],
+                },
+                saw_waiting: true,
+                auto_reboot_armed: true,
+                auto_reboot_requested: true,
+            };
+            Phase::Done {
+                packages: sample_packages(false)
+                    .into_iter()
+                    .map(|mut p| {
+                        p.status = PackageStatus::Completed;
+                        p
+                    })
+                    .collect(),
+                duration: "6m 42s".into(),
+                needs_reboot: true,
+                failed: 0,
+                failure_reasons: vec![],
+            }
+        }
+        "done-reboot-ready" => {
+            sample_reboot_monitor = RebootMonitorState {
+                readiness: RebootReadiness::Ready,
+                saw_waiting: true,
+                auto_reboot_armed: false,
+                auto_reboot_requested: false,
+            };
+            Phase::Done {
+                packages: sample_packages(false)
+                    .into_iter()
+                    .map(|mut p| {
+                        p.status = PackageStatus::Completed;
+                        p
+                    })
+                    .collect(),
+                duration: "6m 42s".into(),
+                needs_reboot: true,
+                failed: 0,
+                failure_reasons: vec![],
+            }
+        }
         "done-partial" | "done-mixed" => Phase::Done {
             packages: {
                 let mut pkgs = sample_packages(false);
@@ -394,6 +479,7 @@ pub fn config_for(phase: &str) -> PreviewConfig {
         sample_throughput,
         sample_cleanup,
         sample_custom_hooks,
+        sample_reboot_monitor,
     }
 }
 

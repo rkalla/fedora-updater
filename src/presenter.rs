@@ -1,6 +1,7 @@
 //! Pure UI presentation helpers and view-model copy (no GTK).
 
 use crate::backend::dnf::package_implies_reboot;
+use crate::backend::logind::{format_blocker, CanRebootStatus, RebootProbe, ShutdownInhibitor};
 use crate::state::Phase;
 use crate::model::{
     count_by_source, format_bytes, total_download_bytes, ApplyMode, AuthPurpose, IdleScreen,
@@ -783,6 +784,264 @@ pub fn reboot_trigger_summary(packages: &[Package]) -> String {
             "{a}, {b}, {c}, and {} more require a restart to take effect.",
             rest.len()
         ),
+    }
+}
+
+/// Live reboot readiness state on the Done screen.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RebootReadiness {
+    /// Unblocked (never seen blocked during this Done session), or `logind` unavailable.
+    #[default]
+    Recommended,
+    /// One or more active `systemd-logind` shutdown `block` inhibitors are held.
+    Waiting { blockers: Vec<ShutdownInhibitor> },
+    /// Previously `Waiting`, and all shutdown blockers have now cleared.
+    Ready,
+    /// `logind` `CanReboot()` returned a non-allowed status (`no`, `na`, etc.).
+    Disallowed {
+        status: CanRebootStatus,
+        detail: String,
+    },
+}
+
+/// Side effects produced when applying a live [`RebootProbe`] update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RebootProbeEffects {
+    /// True when manual mode transitioned `Waiting -> Ready` and an unfocused
+    /// desktop notification should alert the user.
+    pub notify_ready: bool,
+    /// True when `ApplyMode::LiveAndReboot` auto-reboot was armed and the system
+    /// is now clear (or `logind` is unavailable), so reboot should fire now.
+    pub trigger_auto_reboot: bool,
+}
+
+/// Pure Done-screen reboot monitor state shared by manual and `LiveAndReboot` flows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RebootMonitorState {
+    pub readiness: RebootReadiness,
+    /// True once `Waiting` has been observed during this Done session so clearing
+    /// transitions into green `Ready` rather than amber `Recommended`.
+    pub saw_waiting: bool,
+    /// True while `ApplyMode::LiveAndReboot` will automatically trigger reboot
+    /// the instant the machine is unblocked.
+    pub auto_reboot_armed: bool,
+    /// True if `ApplyMode::LiveAndReboot` initiated monitoring on this Done screen
+    /// (keeps the reboot card visible even when `needs_reboot == false`, including
+    /// after cancelling auto-reboot so the user drops back to manual Restart Now).
+    pub auto_reboot_requested: bool,
+}
+
+impl RebootMonitorState {
+    pub fn arm_auto_reboot(&mut self) {
+        self.auto_reboot_armed = true;
+        self.auto_reboot_requested = true;
+    }
+
+    /// Abort pending automatic reboot, dropping back to manual `Restart Now`.
+    /// Returns `true` if auto-reboot was armed and is now cancelled.
+    pub fn cancel_auto_reboot(&mut self) -> bool {
+        if self.auto_reboot_armed {
+            self.auto_reboot_armed = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn should_show_card(&self, needs_reboot: bool) -> bool {
+        needs_reboot || self.auto_reboot_requested
+    }
+
+    /// Apply a fresh `systemd-logind` snapshot and return any one-shot UI effects.
+    pub fn apply_probe(&mut self, probe: RebootProbe) -> RebootProbeEffects {
+        let was_waiting = matches!(self.readiness, RebootReadiness::Waiting { .. });
+        match probe {
+            RebootProbe::Unavailable(_) => {
+                self.readiness = RebootReadiness::Recommended;
+                self.saw_waiting = false;
+                if self.auto_reboot_armed {
+                    self.auto_reboot_armed = false;
+                    RebootProbeEffects {
+                        notify_ready: false,
+                        trigger_auto_reboot: true,
+                    }
+                } else {
+                    RebootProbeEffects::default()
+                }
+            }
+            RebootProbe::Preflight(pf) => {
+                // `na` means reboot is unsupported by the environment regardless of locks.
+                if pf.can_reboot == CanRebootStatus::Na {
+                    let detail = pf.disallowed_detail().unwrap_or_else(|| {
+                        "System restart is not supported in this environment (logind returned \"na\")."
+                            .to_string()
+                    });
+                    self.readiness = RebootReadiness::Disallowed {
+                        status: pf.can_reboot,
+                        detail,
+                    };
+                    self.auto_reboot_armed = false;
+                    return RebootProbeEffects::default();
+                }
+
+                // Check active shutdown block inhibitors before `can_reboot == No`,
+                // because Polkit's `reboot-ignore-inhibit` can temporarily report
+                // `no` or `challenge` while an inhibitor is held even when normal
+                // reboot is allowed once the inhibitor clears.
+                if !pf.blockers.is_empty() {
+                    self.readiness = RebootReadiness::Waiting {
+                        blockers: pf.blockers,
+                    };
+                    self.saw_waiting = true;
+                    return RebootProbeEffects::default();
+                }
+
+                if !pf.can_reboot.is_allowed() {
+                    let detail = pf.disallowed_detail().unwrap_or_else(|| {
+                        format!(
+                            "System restart is currently not permitted (logind CanReboot returned \"{}\").",
+                            pf.can_reboot
+                        )
+                    });
+                    self.readiness = RebootReadiness::Disallowed {
+                        status: pf.can_reboot,
+                        detail,
+                    };
+                    self.auto_reboot_armed = false;
+                    return RebootProbeEffects::default();
+                }
+
+                // Unblocked and permitted.
+                self.readiness = if self.saw_waiting {
+                    RebootReadiness::Ready
+                } else {
+                    RebootReadiness::Recommended
+                };
+
+                if self.auto_reboot_armed {
+                    self.auto_reboot_armed = false;
+                    RebootProbeEffects {
+                        notify_ready: false,
+                        trigger_auto_reboot: true,
+                    }
+                } else {
+                    RebootProbeEffects {
+                        notify_ready: was_waiting && self.readiness == RebootReadiness::Ready,
+                        trigger_auto_reboot: false,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Visual tone of the Done-screen reboot card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebootCardStyle {
+    Amber,
+    Ready,
+}
+
+/// Pure view-model projection for the Done-screen reboot card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebootCardChrome {
+    pub style: RebootCardStyle,
+    pub show_spinner: bool,
+    pub icon_name: &'static str,
+    pub icon_css_class: &'static str,
+    pub title: &'static str,
+    pub detail: String,
+    pub reboot_visible: bool,
+    pub reboot_sensitive: bool,
+    pub reboot_suggested: bool,
+    pub show_cancel_auto: bool,
+}
+
+/// Project Done-screen packages + live [`RebootMonitorState`] into card chrome.
+pub fn reboot_card_chrome(packages: &[Package], monitor: &RebootMonitorState) -> RebootCardChrome {
+    let base_reboot = reboot_trigger_summary(packages);
+    match &monitor.readiness {
+        RebootReadiness::Recommended => RebootCardChrome {
+            style: RebootCardStyle::Amber,
+            show_spinner: false,
+            icon_name: "system-reboot-symbolic",
+            icon_css_class: "warning",
+            title: "Restart Recommended",
+            detail: base_reboot,
+            reboot_visible: true,
+            reboot_sensitive: true,
+            reboot_suggested: true,
+            show_cancel_auto: false,
+        },
+        RebootReadiness::Waiting { blockers } => {
+            let blocker_line = if monitor.auto_reboot_armed {
+                if blockers.len() == 1 {
+                    format!(
+                        "Your computer will restart automatically once {} finishes.",
+                        format_blocker(&blockers[0])
+                    )
+                } else {
+                    let list: Vec<String> = blockers.iter().map(format_blocker).collect();
+                    format!(
+                        "Your computer will restart automatically once these finish: {}.",
+                        list.join("; ")
+                    )
+                }
+            } else if blockers.len() == 1 {
+                format!(
+                    "{base_reboot}\nWaiting for {} to finish.",
+                    format_blocker(&blockers[0])
+                )
+            } else {
+                let list: Vec<String> = blockers.iter().map(format_blocker).collect();
+                format!("{base_reboot}\nWaiting for {} to finish.", list.join("; "))
+            };
+            RebootCardChrome {
+                style: RebootCardStyle::Amber,
+                show_spinner: true,
+                icon_name: "system-reboot-symbolic",
+                icon_css_class: "warning",
+                title: "Waiting to Restart",
+                detail: blocker_line,
+                reboot_visible: !monitor.auto_reboot_armed,
+                reboot_sensitive: false,
+                reboot_suggested: false,
+                show_cancel_auto: monitor.auto_reboot_armed,
+            }
+        }
+        RebootReadiness::Ready => RebootCardChrome {
+            style: RebootCardStyle::Ready,
+            show_spinner: false,
+            icon_name: "emblem-ok-symbolic",
+            icon_css_class: "success",
+            title: "Ready to Restart",
+            detail: format!("Background tasks finished. {base_reboot}"),
+            reboot_visible: true,
+            reboot_sensitive: true,
+            reboot_suggested: true,
+            show_cancel_auto: false,
+        },
+        RebootReadiness::Disallowed { detail, .. } => RebootCardChrome {
+            style: RebootCardStyle::Amber,
+            show_spinner: false,
+            icon_name: "system-reboot-symbolic",
+            icon_css_class: "warning",
+            title: "Restart Unavailable",
+            detail: format!("{base_reboot}\n{detail}"),
+            reboot_visible: true,
+            reboot_sensitive: false,
+            reboot_suggested: false,
+            show_cancel_auto: false,
+        },
+    }
+}
+
+/// Desktop notification emitted on `Waiting -> Ready` when the window is unfocused.
+pub fn reboot_ready_notification(packages: &[Package]) -> DesktopNotification {
+    DesktopNotification {
+        id: COMPLETION_NOTIFICATION_ID,
+        title: "Ready to Restart".into(),
+        body: format!("Background tasks finished. {}", reboot_trigger_summary(packages)),
     }
 }
 
@@ -2444,5 +2703,261 @@ mod tests {
         assert!(formatted.contains("- **Enabled Sources:** dnf, flatpak, fwupd (2 custom hooks enabled)"));
         assert!(formatted.contains("- **Available Sources:** dnf, flatpak, fwupd, rustup"));
         assert!(formatted.contains("- **App State:** Ready (3 pending, 0 warnings) · Activity Log: 42 lines"));
+    }
+
+    fn test_blocker(who: &str, why: &str) -> ShutdownInhibitor {
+        ShutdownInhibitor {
+            what: "idle:sleep:shutdown".into(),
+            who: who.into(),
+            why: why.into(),
+            mode: "block".into(),
+            uid: 0,
+            pid: 99,
+        }
+    }
+
+    #[test]
+    fn reboot_monitor_transitions_cover_recommended_waiting_ready_and_reblock() {
+        use crate::backend::logind::RebootPreflight;
+
+        let mut pkg = Package::new_dnf("kernel", "x86_64", "6.14.12-300.fc44", "updates");
+        pkg.status = PackageStatus::Completed;
+        let pkgs = vec![pkg];
+
+        let mut monitor = RebootMonitorState::default();
+        assert_eq!(monitor.readiness, RebootReadiness::Recommended);
+        assert!(monitor.should_show_card(true));
+        assert!(!monitor.should_show_card(false));
+
+        // Initial unblocked probe stays Recommended and does NOT notify.
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        assert_eq!(eff, RebootProbeEffects::default());
+        assert_eq!(monitor.readiness, RebootReadiness::Recommended);
+        let chrome = reboot_card_chrome(&pkgs, &monitor);
+        assert_eq!(chrome.style, RebootCardStyle::Amber);
+        assert!(!chrome.show_spinner);
+        assert_eq!(chrome.icon_name, "system-reboot-symbolic");
+        assert_eq!(chrome.icon_css_class, "warning");
+        assert_eq!(chrome.title, "Restart Recommended");
+        assert!(chrome.reboot_visible && chrome.reboot_sensitive && chrome.reboot_suggested);
+        assert!(!chrome.show_cancel_auto);
+
+        // Late-starting akmods + fwupd blockers -> Waiting with live spinner & disabled button.
+        let akmods = test_blocker("akmods", "Akmods Transaction running");
+        let fwupd = test_blocker("fwupd", "Flashing UEFI firmware");
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "challenge",
+            vec![akmods.clone(), fwupd.clone()],
+        )));
+        assert_eq!(eff, RebootProbeEffects::default());
+        assert!(monitor.saw_waiting);
+        assert_eq!(
+            monitor.readiness,
+            RebootReadiness::Waiting {
+                blockers: vec![akmods.clone(), fwupd]
+            }
+        );
+        let chrome = reboot_card_chrome(&pkgs, &monitor);
+        assert_eq!(chrome.style, RebootCardStyle::Amber);
+        assert!(chrome.show_spinner);
+        assert_eq!(chrome.title, "Waiting to Restart");
+        assert!(chrome.detail.contains("akmods (Akmods Transaction running)"));
+        assert!(chrome.detail.contains("fwupd (Flashing UEFI firmware)"));
+        assert!(chrome.reboot_visible && !chrome.reboot_sensitive && !chrome.reboot_suggested);
+        assert!(!chrome.show_cancel_auto);
+
+        // Multi-blocker drop from 2 -> 1 stays Waiting with updated single blocker copy.
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "challenge",
+            vec![akmods.clone()],
+        )));
+        assert_eq!(eff, RebootProbeEffects::default());
+        let chrome = reboot_card_chrome(&pkgs, &monitor);
+        assert!(chrome.detail.contains("akmods"));
+        assert!(!chrome.detail.contains("fwupd"));
+
+        // Last blocker clears -> green Ready + one-shot desktop notification!
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        assert!(eff.notify_ready);
+        assert!(!eff.trigger_auto_reboot);
+        assert_eq!(monitor.readiness, RebootReadiness::Ready);
+        let chrome = reboot_card_chrome(&pkgs, &monitor);
+        assert_eq!(chrome.style, RebootCardStyle::Ready);
+        assert!(!chrome.show_spinner);
+        assert_eq!(chrome.icon_name, "emblem-ok-symbolic");
+        assert_eq!(chrome.icon_css_class, "success");
+        assert_eq!(chrome.title, "Ready to Restart");
+        assert!(chrome.detail.contains("Background tasks finished"));
+        assert!(chrome.detail.contains("kernel"));
+        assert!(chrome.reboot_visible && chrome.reboot_sensitive && chrome.reboot_suggested);
+
+        // Duplicate unblocked probe while already Ready does NOT re-notify.
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        assert!(!eff.notify_ready);
+        assert_eq!(monitor.readiness, RebootReadiness::Ready);
+
+        // Re-blocking after Ready transitions Ready -> Waiting -> Ready again.
+        let steam = test_blocker("Steam", "Finishing cloud sync");
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![steam],
+        )));
+        assert!(!eff.notify_ready);
+        assert!(matches!(monitor.readiness, RebootReadiness::Waiting { .. }));
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        assert!(eff.notify_ready);
+        assert_eq!(monitor.readiness, RebootReadiness::Ready);
+
+        let notif = reboot_ready_notification(&pkgs);
+        assert_eq!(notif.id, COMPLETION_NOTIFICATION_ID);
+        assert_eq!(notif.title, "Ready to Restart");
+        assert!(notif.body.contains("kernel"));
+    }
+
+    #[test]
+    fn reboot_monitor_handles_disallowed_unavailable_and_polkit_inhibit_no() {
+        use crate::backend::logind::RebootPreflight;
+
+        let pkgs = vec![];
+        let mut monitor = RebootMonitorState::default();
+
+        // CanReboot == "no" with no blockers -> Disallowed (no spinner, disabled button).
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("no", vec![])));
+        assert_eq!(eff, RebootProbeEffects::default());
+        assert!(matches!(
+            monitor.readiness,
+            RebootReadiness::Disallowed {
+                status: CanRebootStatus::No,
+                ..
+            }
+        ));
+        let chrome = reboot_card_chrome(&pkgs, &monitor);
+        assert_eq!(chrome.style, RebootCardStyle::Amber);
+        assert!(!chrome.show_spinner);
+        assert_eq!(chrome.title, "Restart Unavailable");
+        assert!(chrome.detail.contains("not permitted"));
+        assert!(chrome.reboot_visible && !chrome.reboot_sensitive && !chrome.reboot_suggested);
+
+        // CanReboot == "na" -> Disallowed even if an inhibitor list is non-empty.
+        let akmods = test_blocker("akmods", "Akmods Transaction running");
+        monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "na",
+            vec![akmods.clone()],
+        )));
+        assert!(matches!(
+            monitor.readiness,
+            RebootReadiness::Disallowed {
+                status: CanRebootStatus::Na,
+                ..
+            }
+        ));
+        let chrome = reboot_card_chrome(&pkgs, &monitor);
+        assert!(!chrome.show_spinner);
+        assert!(chrome.detail.contains("not supported"));
+        assert!(!chrome.reboot_sensitive);
+
+        // CanReboot == "no" WITH active blocker (reboot-ignore-inhibit denied) -> Waiting,
+        // then clears to Ready when CanReboot returns "yes" with empty blockers.
+        let mut polkit_mon = RebootMonitorState::default();
+        polkit_mon.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "no",
+            vec![akmods],
+        )));
+        assert!(matches!(polkit_mon.readiness, RebootReadiness::Waiting { .. }));
+        let eff = polkit_mon.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
+        assert!(eff.notify_ready);
+        assert_eq!(polkit_mon.readiness, RebootReadiness::Ready);
+
+        // Unavailable logind falls back silently to Recommended (enabled Restart Now).
+        let eff = polkit_mon.apply_probe(RebootProbe::Unavailable("no system bus".into()));
+        assert_eq!(eff, RebootProbeEffects::default());
+        assert_eq!(polkit_mon.readiness, RebootReadiness::Recommended);
+        assert!(!polkit_mon.saw_waiting);
+        let chrome = reboot_card_chrome(&pkgs, &polkit_mon);
+        assert!(chrome.reboot_sensitive && chrome.reboot_suggested);
+    }
+
+    #[test]
+    fn reboot_monitor_live_and_reboot_immediate_deferred_cancel_and_disallowed() {
+        use crate::backend::logind::RebootPreflight;
+
+        let pkgs = vec![];
+
+        // 1) Immediate auto-reboot when unblocked.
+        let mut imm = RebootMonitorState::default();
+        imm.arm_auto_reboot();
+        assert!(imm.should_show_card(false));
+        let eff = imm.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        assert!(eff.trigger_auto_reboot);
+        assert!(!eff.notify_ready);
+        assert!(!imm.auto_reboot_armed);
+
+        // 2) Immediate auto-reboot fallback when logind is unavailable.
+        let mut unavail = RebootMonitorState::default();
+        unavail.arm_auto_reboot();
+        let eff = unavail.apply_probe(RebootProbe::Unavailable("no logind".into()));
+        assert!(eff.trigger_auto_reboot);
+        assert!(!unavail.auto_reboot_armed);
+
+        // 3) Deferred auto-reboot when blocked -> triggers automatically once clear.
+        let mut deferred = RebootMonitorState::default();
+        deferred.arm_auto_reboot();
+        let akmods = test_blocker("akmods", "Akmods Transaction running");
+        let eff = deferred.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "challenge",
+            vec![akmods.clone()],
+        )));
+        assert!(!eff.trigger_auto_reboot);
+        assert!(deferred.auto_reboot_armed);
+        let chrome = reboot_card_chrome(&pkgs, &deferred);
+        assert!(chrome.show_spinner);
+        assert!(chrome.show_cancel_auto);
+        assert!(!chrome.reboot_visible && !chrome.reboot_sensitive);
+        assert!(chrome.detail.contains("restart automatically"));
+        assert!(chrome.detail.contains("akmods"));
+
+        let eff = deferred.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
+        assert!(eff.trigger_auto_reboot);
+        assert!(!eff.notify_ready);
+        assert_eq!(deferred.readiness, RebootReadiness::Ready);
+        assert!(!deferred.auto_reboot_armed);
+
+        // 4) Cancelling auto-reboot while blocked drops back to manual Restart Now -> Ready notifies.
+        let mut cancelled = RebootMonitorState::default();
+        cancelled.arm_auto_reboot();
+        cancelled.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "challenge",
+            vec![akmods],
+        )));
+        assert!(cancelled.cancel_auto_reboot());
+        assert!(!cancelled.cancel_auto_reboot()); // idempotent
+        assert!(cancelled.should_show_card(false));
+        let chrome = reboot_card_chrome(&pkgs, &cancelled);
+        assert!(chrome.show_spinner);
+        assert!(!chrome.show_cancel_auto);
+        assert!(chrome.reboot_visible && !chrome.reboot_sensitive);
+        assert!(!chrome.detail.contains("automatically"));
+
+        let eff = cancelled.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
+        assert!(!eff.trigger_auto_reboot);
+        assert!(eff.notify_ready);
+        assert_eq!(cancelled.readiness, RebootReadiness::Ready);
+
+        // 5) Disallowed CanReboot disarms auto-reboot and never triggers reboot.
+        let mut denied = RebootMonitorState::default();
+        denied.arm_auto_reboot();
+        let eff = denied.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("no", vec![])));
+        assert!(!eff.trigger_auto_reboot);
+        assert!(!denied.auto_reboot_armed);
+        assert!(matches!(denied.readiness, RebootReadiness::Disallowed { .. }));
     }
 }
