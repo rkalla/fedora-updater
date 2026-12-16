@@ -857,13 +857,19 @@ impl RebootMonitorState {
         let was_waiting = matches!(self.readiness, RebootReadiness::Waiting { .. });
         match probe {
             RebootProbe::Unavailable(_) => {
+                let had_seen_blocker = self.saw_waiting;
                 self.readiness = RebootReadiness::Recommended;
                 self.saw_waiting = false;
                 if self.auto_reboot_armed {
                     self.auto_reboot_armed = false;
                     RebootProbeEffects {
                         notify_ready: false,
-                        trigger_auto_reboot: true,
+                        // Only fall back to immediate `systemctl reboot` when
+                        // `logind` was unavailable from the start; if a real
+                        // shutdown inhibitor was already observed and `logind`
+                        // later errored mid-wait, disarm safely instead of
+                        // blindly rebooting while the blocker may still run.
+                        trigger_auto_reboot: !had_seen_blocker,
                     }
                 } else {
                     RebootProbeEffects::default()
@@ -1012,7 +1018,7 @@ pub fn reboot_card_chrome(packages: &[Package], monitor: &RebootMonitorState) ->
         RebootReadiness::Ready => RebootCardChrome {
             style: RebootCardStyle::Ready,
             show_spinner: false,
-            icon_name: "emblem-ok-symbolic",
+            icon_name: "object-select-symbolic",
             icon_css_class: "success",
             title: "Ready to Restart",
             detail: format!("Background tasks finished. {base_reboot}"),
@@ -2784,7 +2790,7 @@ mod tests {
         let chrome = reboot_card_chrome(&pkgs, &monitor);
         assert_eq!(chrome.style, RebootCardStyle::Ready);
         assert!(!chrome.show_spinner);
-        assert_eq!(chrome.icon_name, "emblem-ok-symbolic");
+        assert_eq!(chrome.icon_name, "object-select-symbolic");
         assert_eq!(chrome.icon_css_class, "success");
         assert_eq!(chrome.title, "Ready to Restart");
         assert!(chrome.detail.contains("Background tasks finished"));
@@ -2952,7 +2958,23 @@ mod tests {
         assert!(eff.notify_ready);
         assert_eq!(cancelled.readiness, RebootReadiness::Ready);
 
-        // 5) Disallowed CanReboot disarms auto-reboot and never triggers reboot.
+        // 5) Mid-wait logind Unavailable disarms auto-reboot safely without rebooting
+        // while a known blocker may still be running.
+        let mut mid_wait_unavail = RebootMonitorState::default();
+        mid_wait_unavail.arm_auto_reboot();
+        mid_wait_unavail.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "challenge",
+            vec![test_blocker("fwupd", "Flashing UEFI firmware")],
+        )));
+        let eff = mid_wait_unavail.apply_probe(RebootProbe::Unavailable(
+            "logind CanReboot failed: connection closed".into(),
+        ));
+        assert!(!eff.trigger_auto_reboot);
+        assert!(!eff.notify_ready);
+        assert!(!mid_wait_unavail.auto_reboot_armed);
+        assert_eq!(mid_wait_unavail.readiness, RebootReadiness::Recommended);
+
+        // 6) Disallowed CanReboot disarms auto-reboot and never triggers reboot.
         let mut denied = RebootMonitorState::default();
         denied.arm_auto_reboot();
         let eff = denied.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("no", vec![])));

@@ -143,26 +143,26 @@ impl RebootPreflight {
 
     /// Actionable explanation when reboot is currently blocked or disallowed.
     pub fn blocking_detail(&self) -> Option<String> {
-        if let Some(detail) = self.disallowed_detail() {
-            return Some(detail);
+        if self.can_reboot == CanRebootStatus::Na {
+            return self.disallowed_detail();
         }
 
-        if self.blockers.is_empty() {
-            return None;
-        }
+        if !self.blockers.is_empty() {
+            if self.blockers.len() == 1 {
+                let desc = format_blocker(&self.blockers[0]);
+                return Some(format!(
+                    "Restart is currently blocked by {desc}. Wait for it to finish, then try again."
+                ));
+            }
 
-        if self.blockers.len() == 1 {
-            let desc = format_blocker(&self.blockers[0]);
+            let summary: Vec<String> = self.blockers.iter().map(format_blocker).collect();
             return Some(format!(
-                "Restart is currently blocked by {desc}. Wait for it to finish, then try again."
+                "Restart is currently blocked by: {}. Wait for them to finish, then try again.",
+                summary.join("; ")
             ));
         }
 
-        let summary: Vec<String> = self.blockers.iter().map(format_blocker).collect();
-        Some(format!(
-            "Restart is currently blocked by: {}. Wait for them to finish, then try again.",
-            summary.join("; ")
-        ))
+        self.disallowed_detail()
     }
 }
 
@@ -594,7 +594,8 @@ async fn run_reboot_watcher_async(
 /// Spawn a cancellable background `systemd-logind` watcher on a private
 /// `glib::MainContext` thread (zero `tokio`). Emits the initial pre-flight
 /// snapshot immediately, then re-queries on `BlockInhibited` `PropertiesChanged`
-/// signals (plus a light refresh tick only while `blockers.len() > 1`).
+/// signals (plus a light refresh tick only while at least one blocker is active;
+/// zero timers when unblocked).
 pub fn spawn_reboot_watcher(probe_tx: async_channel::Sender<RebootProbe>) -> RebootWatcherHandle {
     let cancelled = Arc::new(AtomicBool::new(false));
     let (cancel_tx, cancel_rx) = async_channel::bounded::<()>(1);
@@ -717,6 +718,28 @@ mod tests {
         assert!(detail.contains("Steam"), "{detail}");
         assert!(detail.contains("Finishing cloud sync"), "{detail}");
         assert!(detail.contains("try again"), "{detail}");
+
+        // Polkit `reboot-ignore-inhibit` can make CanReboot return "no" while an
+        // inhibitor is active; blocking_detail should still name the active blocker,
+        // whereas "na" remains non-transiently unsupported.
+        let akmods = ShutdownInhibitor {
+            what: "idle:sleep:shutdown".into(),
+            who: "akmods".into(),
+            why: "Akmods Transaction running".into(),
+            mode: "block".into(),
+            uid: 0,
+            pid: 77,
+        };
+        let polkit_no_with_blocker = RebootPreflight::from_raw("no", vec![akmods.clone()]);
+        let detail = polkit_no_with_blocker
+            .blocking_detail()
+            .expect("blocker detail");
+        assert!(detail.contains("akmods"), "{detail}");
+        assert!(!detail.contains("not permitted"), "{detail}");
+
+        let na_with_blocker = RebootPreflight::from_raw("na", vec![akmods]);
+        let detail = na_with_blocker.blocking_detail().expect("na detail");
+        assert!(detail.contains("not supported"), "{detail}");
     }
 
     #[test]

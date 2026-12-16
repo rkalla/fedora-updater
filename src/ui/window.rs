@@ -4856,7 +4856,7 @@ mod tests {
         assert!(!widgets.done_reboot_cancel_btn.get_visible());
         assert!(!widgets.notification_sent.get());
 
-        // 3) Blocker clears (Waiting -> Ready): green .reboot-card-ready, emblem-ok-symbolic + success,
+        // 3) Blocker clears (Waiting -> Ready): green .reboot-card-ready, object-select-symbolic + success,
         // Restart Now re-enabled (suggested-action), and unfocused desktop notification fires.
         super::apply_reboot_probe(
             &state,
@@ -4878,7 +4878,7 @@ mod tests {
         );
         assert_eq!(
             widgets.done_reboot_icon.icon_name().as_deref(),
-            Some("emblem-ok-symbolic")
+            Some("object-select-symbolic")
         );
         assert!(widgets.done_reboot_icon.has_css_class("success"));
         assert!(!widgets.done_reboot_icon.has_css_class("warning"));
@@ -5759,7 +5759,7 @@ mod tests {
                     );
                     assert_eq!(
                         widgets.done_reboot_icon.icon_name().as_deref(),
-                        Some("emblem-ok-symbolic")
+                        Some("object-select-symbolic")
                     );
                     assert!(widgets.done_reboot_icon.has_css_class("success"));
                     assert_eq!(
