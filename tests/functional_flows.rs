@@ -36,7 +36,7 @@ use fedora_updater::backend::{
         DISTROBOX_DEFAULT_PATH, NONINTERACTIVE_ENV as CONTAINER_NONINTERACTIVE_ENV,
         TOOLBOX_DEFAULT_PATH,
     },
-    dnf, NativeOutcome,
+    dnf, NativeOutcome, ProgressHint,
 };
 use fedora_updater::console::{ConsoleBuffer, ConsoleDelta};
 use fedora_updater::helper_protocol::{HelperCommand, DRAW_PREFIX};
@@ -77,6 +77,7 @@ struct FlowHarness {
     saw_apply_pass: bool,
     saw_apply_progress_reset: bool,
     saw_verifying_heading: bool,
+    run_logs: Vec<fedora_updater::run_log::RunLogEntry>,
 }
 
 impl Default for FlowHarness {
@@ -104,6 +105,7 @@ impl FlowHarness {
             saw_apply_pass: false,
             saw_apply_progress_reset: false,
             saw_verifying_heading: false,
+            run_logs: Vec::new(),
         }
     }
 
@@ -175,7 +177,7 @@ impl FlowHarness {
                     self.throughput_samples
                         .push((bytes_per_sec, downloaded_bytes, total_bytes));
                 }
-                WorkerMsg::RunLogRecorded(_) => {}
+                WorkerMsg::RunLogRecorded(entry) => self.run_logs.push(entry),
                 WorkerMsg::Event(ev) => self.dispatch(ev),
             }
         }
@@ -2375,6 +2377,117 @@ fn native_dnf5daemon_goal_cancel_during_download_and_cli_fallback() {
             ..
         } if packages.len() == 1
     ));
+}
+
+#[test]
+fn native_dnf5daemon_post_install_scriptlet_error_preserves_reboot_and_surfaces_warning() {
+    let mut glibc = Package::new_dnf("glibc", "x86_64", "2.43-10.fc44", "updates");
+    glibc.old_version = Some("2.43-9.fc44".into());
+    let mut daemon = Package::new_dnf("dnf5daemon-server", "x86_64", "5.4.10.0-1.fc44", "updates");
+    daemon.old_version = Some("5.4.9.0-1.fc44".into());
+
+    // 1) All RPMs finish TransactionActionStop (Completed), then a post-transaction
+    //    %transfiletriggerin scriptlet fails (e.g. dnf5daemon-server restarting itself),
+    //    causing Goal.do_transaction to return Err(...). Reboot must stay true and
+    //    failure_reasons must preserve the scriptlet cause.
+    let rt_post = FakeRuntime::new();
+    rt_post.set_dnf_dbus_available(true);
+    rt_post.push_dnf_dbus_apply(DnfDbusApplyStep {
+        lines: vec![
+            "Upgrading glibc-0:2.43-10.fc44.x86_64".into(),
+            "Upgrading dnf5daemon-server-0:5.4.10.0-1.fc44.x86_64".into(),
+            "Scriptlet error (triggerin, exit 1) for systemd-0:259.10-1.fc44.x86_64".into(),
+            "RPM transaction finished with errors.".into(),
+        ],
+        draws: vec![],
+        hints: vec![
+            ProgressHint {
+                package_name: Some("glibc".into()),
+                status: Some(PackageStatus::Installing),
+                progress: Some(0.0),
+                phase_label: Some("Upgrading".into()),
+                stage_current: None,
+                stage_total: None,
+            },
+            ProgressHint {
+                package_name: Some("glibc".into()),
+                status: Some(PackageStatus::Completed),
+                progress: Some(1.0),
+                phase_label: Some("Installing packages".into()),
+                stage_current: None,
+                stage_total: None,
+            },
+            ProgressHint {
+                package_name: Some("dnf5daemon-server".into()),
+                status: Some(PackageStatus::Completed),
+                progress: Some(1.0),
+                phase_label: Some("Installing packages".into()),
+                stage_current: None,
+                stage_total: None,
+            },
+        ],
+        throughput: vec![],
+        on_start: None,
+        outcome: NativeOutcome::Handled(Err(
+            "org.rpm.dnf.v0.rpm.Rpm.TransactionError: Transaction failed: Rpm transaction failed.."
+                .into(),
+        )),
+    });
+
+    let mut h_post = FlowHarness::ready(vec![glibc.clone(), daemon]);
+    h_post.run_apply(&rt_post);
+
+    match &h_post.state.phase {
+        Phase::Done {
+            packages,
+            needs_reboot,
+            failed,
+            failure_reasons,
+            ..
+        } => {
+            assert_eq!(*failed, 0);
+            assert!(*needs_reboot, "completed glibc must still require a reboot");
+            assert_eq!(packages.len(), 2);
+            assert!(
+                failure_reasons
+                    .iter()
+                    .any(|r| r.contains("Scriptlet error")),
+                "expected scriptlet failure reason, got {failure_reasons:?}"
+            );
+        }
+        other => panic!("expected Phase::Done, got {other:?}"),
+    }
+    assert_eq!(h_post.run_logs.len(), 1);
+    assert!(h_post.run_logs[0].needs_reboot);
+    assert_eq!(
+        h_post.run_logs[0].sources[0].status,
+        fedora_updater::run_log::SourceRunStatus::Error
+    );
+
+    // 2) Negative case: when dnf5daemon fails BEFORE glibc completes (e.g. RPM lock),
+    //    needs_reboot must stay false.
+    let rt_pre = FakeRuntime::new();
+    rt_pre.set_dnf_dbus_available(true);
+    rt_pre.push_dnf_dbus_apply(DnfDbusApplyStep {
+        lines: vec!["Could not acquire lock on /var/lib/rpm/.rpm.lock".into()],
+        draws: vec![],
+        hints: vec![],
+        throughput: vec![],
+        on_start: None,
+        outcome: NativeOutcome::Handled(Err("RPM database is locked".into())),
+    });
+
+    let mut h_pre = FlowHarness::ready(vec![glibc]);
+    h_pre.run_apply(&rt_pre);
+    assert!(matches!(
+        &h_pre.state.phase,
+        Phase::Failed {
+            title,
+            ..
+        } if title == "All updates failed"
+    ));
+    assert_eq!(h_pre.run_logs.len(), 1);
+    assert!(!h_pre.run_logs[0].needs_reboot);
 }
 
 #[test]

@@ -1133,6 +1133,7 @@ pub fn phase_completion_notification(
             packages,
             needs_reboot,
             failed,
+            failure_reasons,
             ..
         } => {
             if *failed > 0 {
@@ -1141,6 +1142,23 @@ pub fn phase_completion_notification(
                     format!("{failed} of {total} updates failed. Restart recommended for applied updates.")
                 } else {
                     format!("{failed} of {total} updates failed. Review the Activity Log for details.")
+                };
+                Some(DesktopNotification {
+                    id: COMPLETION_NOTIFICATION_ID,
+                    title: "Updates Finished With Problems".into(),
+                    body,
+                })
+            } else if !failure_reasons.is_empty() {
+                let body = if *needs_reboot {
+                    format!(
+                        "{} Restart recommended for applied updates.",
+                        failure_reasons[0]
+                    )
+                } else {
+                    format!(
+                        "{} Review the Activity Log for details.",
+                        failure_reasons[0]
+                    )
                 };
                 Some(DesktopNotification {
                     id: COMPLETION_NOTIFICATION_ID,
@@ -2352,6 +2370,47 @@ mod tests {
         assert_eq!(partial_notif.title, "Updates Finished With Problems");
         assert!(partial_notif.body.contains("1 of 1"), "{}", partial_notif.body);
         assert!(partial_notif.body.contains("Restart recommended"), "{}", partial_notif.body);
+
+        let mut glibc = Package::new_dnf("glibc", "x86_64", "2.43-10.fc44", "updates");
+        glibc.status = PackageStatus::Completed;
+        let done_scriptlet_reboot = Phase::Done {
+            packages: vec![glibc.clone()],
+            duration: "24s".into(),
+            needs_reboot: true,
+            failed: 0,
+            failure_reasons: vec!["System: Scriptlet error (triggerin, exit 1) for systemd".into()],
+        };
+        let scriptlet_reboot_notif =
+            phase_completion_notification(&done_scriptlet_reboot, false, true)
+                .expect("scriptlet reboot done");
+        assert_eq!(scriptlet_reboot_notif.title, "Updates Finished With Problems");
+        assert!(
+            scriptlet_reboot_notif.body.contains("Scriptlet error"),
+            "{}",
+            scriptlet_reboot_notif.body
+        );
+        assert!(
+            scriptlet_reboot_notif.body.contains("Restart recommended"),
+            "{}",
+            scriptlet_reboot_notif.body
+        );
+
+        let done_scriptlet_no_reboot = Phase::Done {
+            packages: vec![glibc],
+            duration: "5s".into(),
+            needs_reboot: false,
+            failed: 0,
+            failure_reasons: vec!["System: Scriptlet error (triggerin, exit 1) for foo".into()],
+        };
+        let scriptlet_no_reboot_notif =
+            phase_completion_notification(&done_scriptlet_no_reboot, false, true)
+                .expect("scriptlet no reboot done");
+        assert_eq!(scriptlet_no_reboot_notif.title, "Updates Finished With Problems");
+        assert!(
+            scriptlet_no_reboot_notif.body.contains("Review the Activity Log"),
+            "{}",
+            scriptlet_no_reboot_notif.body
+        );
 
         let failed = Phase::Failed {
             title: "All updates failed".into(),

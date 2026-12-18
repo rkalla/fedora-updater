@@ -2751,6 +2751,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             stage_total: None,
         });
 
+        let mut completed_implies_reboot = false;
         let (code, log, native_reboot, explicit_error) = match source {
             UpdateSource::Dnf => {
                 let dnf_pkgs: Vec<Package> = packages
@@ -2770,7 +2771,18 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                         ch.line(tag, l);
                     },
                     &mut |draw| ch.live_line(tag, draw),
-                    &mut |hint| emit_progress_hint(&ch, source, hint),
+                    &mut |hint| {
+                        if mode != ApplyMode::DownloadOnly
+                            && hint.status == Some(PackageStatus::Completed)
+                            && hint
+                                .package_name
+                                .as_deref()
+                                .is_some_and(dnf::package_implies_reboot)
+                        {
+                            completed_implies_reboot = true;
+                        }
+                        emit_progress_hint(&ch, source, hint);
+                    },
                     &mut |tp| {
                         ch.send(WorkerMsg::Throughput {
                             bytes_per_sec: tp.bytes_per_sec,
@@ -3168,7 +3180,13 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         } else {
             backend::detect_reboot(source, &log, &packages)
         };
-        let reboot = code == 0 && (native_reboot || detect_fallback_reboot);
+        let reboot = if mode == ApplyMode::DownloadOnly {
+            false
+        } else if code == 0 {
+            native_reboot || detect_fallback_reboot
+        } else {
+            completed_implies_reboot
+        };
         if reboot {
             overall_reboot = true;
         }
@@ -3692,6 +3710,19 @@ pub fn summarize_apply_failure(source: UpdateSource, log: &str, exit_code: i32) 
                 "System: dependency conflict — {}",
                 truncate_summary(resolve, 140)
             );
+        }
+        if let Some(unpack) = log
+            .lines()
+            .map(str::trim)
+            .find(|line| line.to_ascii_lowercase().starts_with("unpack error:"))
+        {
+            return prefix_source(source, &truncate_summary(unpack, 160));
+        }
+        if let Some(scriptlet) = log.lines().map(str::trim).find(|line| {
+            let l = line.to_ascii_lowercase();
+            l.contains("scriptlet error") || l.contains("scriptlet failed")
+        }) {
+            return prefix_source(source, &truncate_summary(scriptlet, 160));
         }
     }
 
@@ -4356,6 +4387,30 @@ mod tests {
         assert!(flatpak_err.starts_with("Apps:"), "{flatpak_err}");
         assert!(flatpak_err.contains("Socket I/O timed out"), "{flatpak_err}");
         assert!(!flatpak_err.starts_with("Apps: error:"), "{flatpak_err}");
+
+        let scriptlet_err = summarize_apply_failure(
+            UpdateSource::Dnf,
+            "Upgrading glibc-0:2.43-10.fc44.x86_64\n\
+             Scriptlet error (triggerin, exit 1) for systemd-0:259.10-1.fc44.x86_64\n\
+             System: org.rpm.dnf.v0.rpm.Rpm.TransactionError: Transaction failed: Rpm transaction failed..\n",
+            1,
+        );
+        assert!(
+            scriptlet_err.contains("Scriptlet error (triggerin, exit 1)"),
+            "{scriptlet_err}"
+        );
+        assert!(
+            !scriptlet_err.contains("Rpm.TransactionError"),
+            "{scriptlet_err}"
+        );
+
+        let unpack_err = summarize_apply_failure(
+            UpdateSource::Dnf,
+            "Unpack error: kernel-core-0:7.1.12-200.fc44.x86_64\n\
+             Scriptlet error (post, exit 1) for foo\n",
+            1,
+        );
+        assert!(unpack_err.contains("Unpack error:"), "{unpack_err}");
 
         let empty = summarize_apply_failure(UpdateSource::Dnf, "  \n", 137);
         assert_eq!(empty, "System update failed (exit 137)");

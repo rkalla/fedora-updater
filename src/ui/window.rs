@@ -2444,7 +2444,14 @@ fn handle_worker_with_reboot(
     }
     let auto_reboot = apply_finished
         && state.borrow().apply_mode == ApplyMode::LiveAndReboot
-        && matches!(state.borrow().phase, Phase::Done { failed: 0, .. });
+        && matches!(
+            &state.borrow().phase,
+            Phase::Done {
+                failed: 0,
+                failure_reasons,
+                ..
+            } if failure_reasons.is_empty()
+        );
     if auto_reboot {
         on_auto_reboot();
     } else if apply_finished
@@ -3327,15 +3334,16 @@ fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
                 .iter()
                 .filter(|p| p.status == PackageStatus::Completed)
                 .count();
+            let has_problems = *failed > 0 || !failure_reasons.is_empty();
             let subtitle = done_header_subtitle_for_packages(*failed, upgraded, packages, duration);
             paint_header(
                 w,
                 HeaderView::Done {
-                    failed: *failed > 0,
+                    failed: has_problems,
                     subtitle: &subtitle,
                 },
             );
-            if *failed > 0 {
+            if has_problems {
                 let mut parts = if failure_reasons.is_empty() {
                     if *failed == 1 {
                         vec!["1 update failed".to_string()]
@@ -3359,7 +3367,7 @@ fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
             let monitor = w.reboot_monitor.borrow().clone();
             let show_reboot_card = monitor.should_show_card(*needs_reboot);
             w.done_summary_clamp
-                .set_visible(!show_reboot_card && *failed == 0);
+                .set_visible(!show_reboot_card && !has_problems);
             let reboot_chrome = reboot_card_chrome(packages, &monitor);
             match reboot_chrome.style {
                 RebootCardStyle::Amber => {
@@ -3393,7 +3401,7 @@ fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
                 .set_sensitive(reboot_chrome.reboot_sensitive);
             w.done_reboot_clamp.set_visible(show_reboot_card);
 
-            w.done_retry_btn.set_visible(*failed > 0);
+            w.done_retry_btn.set_visible(has_problems);
             w.done_reboot_btn.remove_css_class("suggested-action");
             w.done_retry_btn.remove_css_class("suggested-action");
             w.done_btn.remove_css_class("suggested-action");
@@ -3402,7 +3410,7 @@ fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
                 if reboot_chrome.reboot_suggested {
                     w.done_reboot_btn.add_css_class("suggested-action");
                 }
-            } else if *failed > 0 {
+            } else if has_problems {
                 w.done_retry_btn.add_css_class("suggested-action");
             } else {
                 w.done_btn.add_css_class("suggested-action");
@@ -4498,6 +4506,39 @@ mod tests {
         assert!(widgets.done_retry_btn.get_visible());
         assert!(!widgets.done_retry_btn.has_css_class("suggested-action"));
         assert!(!widgets.done_btn.has_css_class("suggested-action"));
+
+        // Post-install source error with 0 failed packages (e.g. scriptlet error after glibc completed):
+        // must reveal problem banner, hide clean "No restart needed" card, show reboot card, and
+        // show Check Again button.
+        let mut glibc_done = Package::new_dnf("glibc", "x86_64", "2.43-10.fc44", "updates");
+        glibc_done.status = PackageStatus::Completed;
+        let done_post_scriptlet = AppState {
+            phase: Phase::Done {
+                packages: vec![glibc_done],
+                duration: "24s".into(),
+                needs_reboot: true,
+                failed: 0,
+                failure_reasons: vec![
+                    "System: Scriptlet error (triggerin, exit 1) for systemd".into()
+                ],
+            },
+            ..Default::default()
+        };
+        super::render(&done_post_scriptlet, &console, &widgets);
+        assert_eq!(
+            widgets.window_title.title().as_str(),
+            "Updates Finished With Problems"
+        );
+        assert!(widgets.done_problem_banner.is_revealed());
+        assert!(widgets
+            .done_problem_banner
+            .title()
+            .contains("Scriptlet error"));
+        assert!(!widgets.done_summary_clamp.get_visible());
+        assert!(widgets.done_reboot_clamp.get_visible());
+        assert!(widgets.done_reboot_btn.has_css_class("suggested-action"));
+        assert!(widgets.done_retry_btn.get_visible());
+        assert_eq!(widgets.done_installed_heading.label().as_str(), "Installed");
 
         // 8) Failed: RetryAction labels (CheckAgain / RetryApply / Reboot) + retry_apply_packages resume.
         for (retry, expected_btn) in [
@@ -6129,6 +6170,49 @@ mod tests {
             move || flag.set(true),
         );
         assert!(auto_reboot_fired.get());
+
+        // LiveAndReboot must NOT auto-reboot when failure_reasons is non-empty, even if failed == 0;
+        // instead it runs reboot preflight so the user sees the banner and safe-restart card.
+        let mut glibc_completed = Package::new_dnf("glibc", "x86_64", "2.43-10.fc44", "updates");
+        glibc_completed.status = PackageStatus::Completed;
+        *state.borrow_mut() = AppState {
+            phase: Phase::Running(fedora_updater::state::RunningState {
+                packages: vec![glibc_completed],
+                active_index: None,
+                overall_progress: 1.0,
+                phase_label: "Installing packages".into(),
+                current_source: Some(UpdateSource::Dnf),
+                current_name: None,
+                work_progress: None,
+                pass: fedora_updater::model::RunPass::Apply,
+                stage: None,
+                needs_reboot: true,
+                failed_sources: vec![UpdateSource::Dnf],
+                failure_reasons: vec![
+                    "System: Scriptlet error (triggerin, exit 1) for systemd".into()
+                ],
+            }),
+            apply_mode: ApplyMode::LiveAndReboot,
+            ..Default::default()
+        };
+        let blocked_auto_reboot = Rc::new(Cell::new(false));
+        let preflight_ran = Rc::new(Cell::new(false));
+        let auto_flag = blocked_auto_reboot.clone();
+        let pre_flag = preflight_ran.clone();
+        super::handle_worker_with_reboot(
+            &state,
+            &console,
+            &widgets,
+            WorkerMsg::Event(Event::ApplyComplete {
+                needs_reboot: true,
+            }),
+            || {},
+            || {},
+            move || pre_flag.set(true),
+            move || auto_flag.set(true),
+        );
+        assert!(!blocked_auto_reboot.get());
+        assert!(preflight_ran.get());
 
         // 6) Update History page (`DetailView::History`), source toggles & search filtering.
         widgets.history_view.set_entries(vec![

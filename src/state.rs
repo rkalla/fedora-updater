@@ -591,7 +591,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
             let mut packages = std::mem::take(&mut running.packages);
             let nr = running.needs_reboot;
             let failed_sources = std::mem::take(&mut running.failed_sources);
-            let failure_reasons = std::mem::take(&mut running.failure_reasons);
+            let mut failure_reasons = std::mem::take(&mut running.failure_reasons);
             let duration = state
                 .stopwatch
                 .as_ref()
@@ -610,6 +610,18 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                 .iter()
                 .filter(|p| p.status == PackageStatus::Failed)
                 .count();
+            if !failed_sources.is_empty() && failed == 0 && failure_reasons.is_empty() {
+                for src in &failed_sources {
+                    failure_reasons.push(format!("{} finished with errors.", src.label()));
+                }
+            }
+            let completed_implies_reboot = state.apply_mode != ApplyMode::DownloadOnly
+                && packages.iter().any(|p| {
+                    p.status == PackageStatus::Completed
+                        && ((p.source == UpdateSource::Dnf
+                            && crate::backend::dnf::package_implies_reboot(&p.name))
+                            || p.source == UpdateSource::RpmOstree)
+                });
             let hard_fail = failed == packages.len() && !packages.is_empty();
             if hard_fail {
                 state.apply_when_ready = false;
@@ -630,7 +642,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                 state.phase = Phase::Done {
                     packages,
                     duration,
-                    needs_reboot: nr || needs_reboot,
+                    needs_reboot: nr || needs_reboot || completed_implies_reboot,
                     failed,
                     failure_reasons,
                 };
@@ -675,10 +687,19 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                     failure_reasons,
                     ..
                 } => {
-                    if *failed == 0 {
+                    if *failed == 0 && failure_reasons.is_empty() {
                         IdleScreen::Current {
                             checked_at: "just now".into(),
                             detail: None,
+                        }
+                    } else if *failed == 0 {
+                        let summary = failure_reasons.join("; ");
+                        IdleScreen::Warning {
+                            title: "Updates finished with warnings",
+                            detail: format!(
+                                "Packages installed, but a backend reported an error: {summary}"
+                            ),
+                            checked_at: Some("just now".into()),
                         }
                     } else {
                         let detail = if !failure_reasons.is_empty() {

@@ -2349,6 +2349,115 @@ fn partial_failure_done_preserves_failure_reasons_and_resets_to_warning_idle() {
 }
 
 #[test]
+fn completed_reboot_package_with_source_error_preserves_reboot_and_warns_on_idle() {
+    let s = started_apply(vec![dnf("glibc")]);
+    let s = apply(
+        s,
+        dnf_progress(
+            Some("glibc"),
+            Some(PackageStatus::Completed),
+            Some(1.0),
+            "Installing packages",
+            None,
+            None,
+        ),
+    )
+    .unwrap();
+    let s = apply(
+        s,
+        Event::BackendApplyDone {
+            source: UpdateSource::Dnf,
+            success: false,
+            needs_reboot: false,
+            error: Some("System: Scriptlet error (triggerin, exit 1) for systemd".into()),
+        },
+    )
+    .unwrap();
+    let s = apply(
+        s,
+        Event::ApplyComplete {
+            needs_reboot: false,
+        },
+    )
+    .unwrap();
+
+    match &s.phase {
+        Phase::Done {
+            failed,
+            needs_reboot,
+            failure_reasons,
+            ..
+        } => {
+            assert_eq!(*failed, 0);
+            assert!(
+                *needs_reboot,
+                "completed glibc must imply reboot even if post-install backend error occurred"
+            );
+            assert_eq!(
+                failure_reasons,
+                &vec!["System: Scriptlet error (triggerin, exit 1) for systemd".to_string()]
+            );
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+
+    let idle = apply(s, Event::ResetToIdle).unwrap();
+    match &idle.phase {
+        Phase::Idle(IdleScreen::Warning { title, detail, .. }) => {
+            assert_eq!(*title, "Updates finished with warnings");
+            assert!(detail.contains("Scriptlet error"), "{detail}");
+        }
+        other => panic!("expected Warning idle, got {other:?}"),
+    }
+
+    // Even if a failed backend provided error: None while all packages were already Completed,
+    // ApplyComplete synthesizes a non-empty failure reason.
+    let s2 = started_apply(vec![dnf("glibc")]);
+    let s2 = apply(
+        s2,
+        dnf_progress(
+            Some("glibc"),
+            Some(PackageStatus::Completed),
+            Some(1.0),
+            "Installing packages",
+            None,
+            None,
+        ),
+    )
+    .unwrap();
+    let s2 = apply(
+        s2,
+        Event::BackendApplyDone {
+            source: UpdateSource::Dnf,
+            success: false,
+            needs_reboot: false,
+            error: None,
+        },
+    )
+    .unwrap();
+    let s2 = apply(
+        s2,
+        Event::ApplyComplete {
+            needs_reboot: false,
+        },
+    )
+    .unwrap();
+    match &s2.phase {
+        Phase::Done {
+            failed,
+            needs_reboot,
+            failure_reasons,
+            ..
+        } => {
+            assert_eq!(*failed, 0);
+            assert!(*needs_reboot);
+            assert_eq!(failure_reasons, &vec!["System finished with errors.".to_string()]);
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+}
+
+#[test]
 fn cancel_auth_during_apply_restores_ready_list() {
     let listed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(12_345);
     let mut s = ready_state(vec![dnf("firefox"), flatpak("org.app.Foo")]);
