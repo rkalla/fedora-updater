@@ -7,15 +7,19 @@
 
 A fast, transparent GTK4 + Libadwaita desktop updater for Fedora that brings **system updates** (classic **DNF** and Atomic **`rpm-ostree`**), **Flatpak** (user and system, including NVIDIA/runtime extensions), **GNOME Shell Extensions**, **Homebrew**, **developer toolchains** (`rustup` & `mise`), opt-in **rootless containers** (`Distrobox` & `Toolbx`), **unprivileged Custom User Hooks**, **unused cleanup**, and **LVFS firmware** together in a single **Observatory** workspace.
 
-[![Reviewing pending Flatpak and developer toolchain updates in Fedora Updater](screenshots/ready.png)](screenshots/ready.png)
+[![Reviewing 41 pending DNF system, Flatpak, and rustup updates with Security and Restart badges and Fedora release notice in Fedora Updater](screenshots/updates-available.png)](screenshots/updates-available.png)
 
-| Multi-Source Apply (`rustup` & Flatpak) | Live DNF Transaction & Telemetry |
+| Live Download & Telemetry | DNF Install & Throughput Sparkline |
 |:---:|:---:|
-| [![Applying Flatpak and rustup toolchain updates with multi-stage progress](screenshots/applying.png)](screenshots/applying.png) | [![Live DNF system update showing throughput sparkline, multi-stage progress, kernel-modules install ring, security and restart badges, and scriptlet console output](screenshots/dnf-applying.png)](screenshots/dnf-applying.png) |
+| [![Downloading kernel-devel with live throughput graph, multi-source execution queue, and DNF console output](screenshots/downloading.png)](screenshots/downloading.png) | [![Installing kernel-modules-core with 74% install ring, throughput sparkline peaking at 172 MB/s, and DNF processing console output](screenshots/installing-dnf.png)](screenshots/installing-dnf.png) |
 
-| Live Download Telemetry | Update History | Safe Completion |
+| Post-Transaction Scriptlets & Queue | Multi-Source Apply (`Flatpak` & `rustup`) |
+|:---:|:---:|
+| [![Completing kmod-nvidia with DNF 39/39 done, Flatpak Ladybird and rustup nightly queued, and kernel post-transaction scriptlet output](screenshots/dnf-post-transaction.png)](screenshots/dnf-post-transaction.png) | [![Applying rustup nightly after DNF and Flatpak completed, showing 40 of 41 done and live rustup download console output](screenshots/applying-dev-toolchain.png)](screenshots/applying-dev-toolchain.png) |
+
+| Live Reboot Guard (`akmods` Wait) | Ready to Restart | Update History |
 |:---:|:---:|:---:|
-| [![Live download throughput and multi-stage progress](screenshots/running.png)](screenshots/running.png) | [![Searchable DNF and fwupd update history timeline](screenshots/history.png)](screenshots/history.png) | [![Completion summary with logind-aware restart action](screenshots/done.png)](screenshots/done.png) |
+| [![All Updates Applied showing amber Waiting to Restart banner while akmods transaction runs, keeping Restart Now disabled](screenshots/waiting-to-restart.png)](screenshots/waiting-to-restart.png) | [![All Updates Applied showing green Ready to Restart banner after background tasks finish, with enabled Restart Now button](screenshots/ready-to-restart.png)](screenshots/ready-to-restart.png) | [![Searchable DNF and fwupd update history timeline](screenshots/history.png)](screenshots/history.png) |
 
 ---
 
@@ -29,7 +33,8 @@ A fast, transparent GTK4 + Libadwaita desktop updater for Fedora that brings **s
 - **Live telemetry & throughput sparkline:** Watch real-time MB/s download throughput, peak rate, 4-stage pipeline pills (`Download` → `Prepare` → `Install` → `Verify`), and cancel downloads safely mid-run.
 - **Post-update unused cleanup:** Surfaces reclaimable unused Flatpak runtimes and orphaned Homebrew leaf formulae in an opt-in banner with an explicit confirmation dialog before removing anything.
 - **Opt-in unprivileged Custom User Hooks:** Configure custom user-space check/apply commands (`sh -c` under your own account, zero `pkexec`/root) with editable static form presets (`uv tools`, `pipx apps`, `Cargo binaries`, `npm global`) right in Preferences.
-- **Hardware & reboot safety guards:** Checks AC power / battery thresholds via `fwupd` before flashing firmware and queries `systemd-logind` shutdown inhibitors before restarting.
+- **Hardware & reboot safety guards:** Checks AC power / battery thresholds via `fwupd` before flashing firmware, and monitors `systemd-logind` shutdown inhibitors live after applying updates—automatically waiting for active background tasks such as `akmods` kernel module builds to finish before enabling **Restart Now** (transitioning live from *Waiting to Restart* to *Ready to Restart*).
+- **Diagnostics & bounded run history:** Records compact run telemetry in `$XDG_STATE_HOME/fedora-updater/runs.jsonl` with configurable retention controls in Preferences and an in-app **Report an Issue** diagnostics dialog.
 - **Observatory dual-mode shell:** Collapsible sidebar (`F9` / `Ctrl+\`), instant package search (`Ctrl+F`), embedded filterable **Activity Log**, **Update History** timeline, and **Fedora release-upgrade** notices.
 - **Single portable binary:** Built as one multi-call executable (`fedora-updater` + `fedora-updater --helper`) with zero GSettings schemas required (UI geometry, sidebar state, source toggles, and custom hooks persist in `$XDG_CONFIG_HOME/fedora-updater/ui.json`).
 
@@ -51,7 +56,7 @@ Fedora Updater talks to native Fedora platform daemons, libraries, and user-spac
 | **Custom User Hooks** *(opt-in)* | User-defined commands executed strictly as your user account (`sh -c`), assisted by static form presets (`uv tools`, `pipx apps`, `Cargo binaries`, `npm global`) | Never routed through `--helper` or `pkexec` |
 | **Unused Cleanup** | Dry-run discovery for unused Flatpak refs (`flatpak uninstall --unused --assumeno`) & Homebrew leaves (`brew autoremove --dry-run`) | Always asks confirmation before deleting |
 | **Firmware** | `fwupd` (`org.freedesktop.fwupd`) D-Bus — battery guards, LVFS release notes, device progress & history | `fwupdmgr refresh` / `get-updates` / `update` via `--helper` |
-| **Reboot** | `systemd-logind` (`org.freedesktop.login1`) `CanReboot` / inhibitor check & `Reboot(true)` | `systemctl reboot` |
+| **Reboot** | `systemd-logind` (`org.freedesktop.login1`) `CanReboot`, live inhibitor monitoring until background tasks finish & `Reboot(true)` | `systemctl reboot` |
 
 > **Built-in toolchains vs. Custom Hooks (80/20 boundary):** Built-in developer toolchain backends are reserved for isolated, unprivileged managers with a fast read-only check query producing exact per-item `old → new` diffs and selective apply (`rustup`, `mise`). Other language/tool managers (`uv`, `pipx`, `cargo install-update`, `npm -g`, `nvm`/`fnm`, etc.) run cleanly as user-owned **Custom Hooks** via editable form templates without brittle output parsers or root privileges.
 
@@ -195,7 +200,7 @@ Inspect any application state immediately without touching system packages or ru
 FEDORA_UPDATER_PREVIEW=ready-native ./bin/fedora-updater
 ```
 
-Available presets include `idle`, `idle-current`, `idle-warning`, `idle-cleanup`, `auth`, `checking`, `ready`, `ready-many`, `ready-warn`, `ready-native`, `ready-ostree`, `ready-ostree-mixed`, `ready-containers`, `ready-toolchains`, `ready-hooks`, `running`, `running-sparkline`, `running-many`, `running-expanded`, `running-ostree`, `done`, `done-reboot`, `done-partial`, `done-ostree`, `done-cleanup`, `failed`, `history`, and `log`. Set `FEDORA_UPDATER_SCREENSHOT=/path/to/out.png` to capture a window snapshot and exit cleanly.
+Available presets include `idle`, `idle-current`, `idle-warning`, `idle-cleanup`, `auth`, `checking`, `ready`, `ready-many`, `ready-warn`, `ready-native`, `ready-ostree`, `ready-ostree-mixed`, `ready-containers`, `ready-toolchains`, `ready-hooks`, `running`, `running-sparkline`, `running-many`, `running-expanded`, `running-ostree`, `done`, `done-reboot`, `done-reboot-blocked`, `done-reboot-auto-blocked`, `done-reboot-ready`, `done-partial`, `done-ostree`, `done-cleanup`, `failed`, `history`, and `log`. Set `FEDORA_UPDATER_SCREENSHOT=/path/to/out.png` to capture a window snapshot and exit cleanly.
 
 <details>
 <summary>Architecture & Module Map</summary>
@@ -216,6 +221,7 @@ src/
 ├── presenter.rs           Pure UI copy, badge formatting, counts, and status helpers
 ├── console.rs             Bounded console log buffer & incremental UI deltas
 ├── release_upgrade.rs     Fedora release-upgrade availability detection
+├── run_log.rs             Bounded JSONL run-history telemetry & retention pruning
 ├── helper_protocol.rs     RUN <id> / __END__ <code> wire format & strict HelperCommand allowlist
 ├── helper_mode.rs         Privileged allowlist worker implementation (dnf / fwupdmgr)
 ├── style.css              WCAG-checked Observatory & Libadwaita theme tokens
@@ -231,7 +237,7 @@ src/
 │   ├── fwupd.rs           fwupdmgr JSON/text parsers & progress hints
 │   ├── gnome_extensions.rs org.gnome.Shell.Extensions session D-Bus check & selective install
 │   ├── hooks.rs           Opt-in unprivileged CustomHook definitions, static HOOK_TEMPLATES & check parser
-│   ├── logind.rs          org.freedesktop.login1 CanReboot / inhibitor detection & reboot execution
+│   ├── logind.rs          org.freedesktop.login1 CanReboot / live inhibitor monitoring & reboot execution
 │   ├── mise.rs            User-space mise outdated JSON parser & selective upgrade
 │   ├── rpm_ostree.rs      Atomic Fedora rpm-ostree status, diff, advisories & staged deployment
 │   └── rustup.rs          User-space rustup check parser & selective toolchain/self-update plan
@@ -249,7 +255,7 @@ src/
     ├── history.rs         Searchable/filterable merged DNF5 + fwupd Update History timeline
     ├── activity_log.rs    Embedded filterable Activity Log view
     ├── charts.rs          Cairo-rendered throughput sparkline & progress charts
-    ├── dialogs.rs         About, Release Upgrade, cleanup confirm, error detail & confirmation dialogs
+    ├── dialogs.rs         About, Report an Issue diagnostics, Release Upgrade, cleanup confirm, error detail & confirmation dialogs
     ├── preferences.rs     Libadwaita Preferences dialog, source switches, and Custom Hook editor with presets
     ├── rows.rs            Package row widgets and status badges
     ├── prefs.rs           Standalone XDG JSON UI/source/hook persistence ($XDG_CONFIG_HOME/fedora-updater/ui.json)
