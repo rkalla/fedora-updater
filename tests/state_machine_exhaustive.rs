@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use fedora_updater::backend::parse_progress;
 use fedora_updater::model::{
-    IdleScreen, Package, PackageStatus, RetryAction, RunPass, StageCount, UpdateSource,
+    ApplyMode, IdleScreen, Package, PackageStatus, RetryAction, RunPass, StageCount, UpdateSource,
 };
 use fedora_updater::orchestrator::REBOOT_FAILED_TITLE;
 use fedora_updater::presenter::idle_chrome;
@@ -342,6 +342,13 @@ fn illegal_transitions() {
                 "rejected event mutated phase from {}",
                 phase_name(&state.phase)
             );
+            assert_eq!(copy.updates_listed_at, state.updates_listed_at);
+            assert_eq!(copy.apply_when_ready, state.apply_when_ready);
+            assert_eq!(copy.release_upgrade, state.release_upgrade);
+            assert_eq!(copy.release_age_days, state.release_age_days);
+            assert_eq!(copy.retry_apply_packages, state.retry_apply_packages);
+            assert_eq!(copy.apply_mode, state.apply_mode);
+            assert_eq!(copy.stopwatch.is_some(), state.stopwatch.is_some());
         }
     };
 
@@ -388,9 +395,48 @@ fn illegal_transitions() {
     assert_rejected(
         &auth_check,
         vec![
+            Event::StartCheck { then_apply: false },
+            Event::StartCheck { then_apply: true },
             Event::StartApply,
             Event::SessionReady {
                 purpose: AuthPurpose::Apply,
+            },
+            Event::BackendCheckDone {
+                source: UpdateSource::Dnf,
+                packages: vec![],
+                soft_error: None,
+            },
+            Event::CheckComplete {
+                packages: vec![],
+                soft_errors: vec![],
+                listed_at: SystemTime::UNIX_EPOCH,
+            },
+            dnf_progress(None, None, None, "Installing", None, None),
+            Event::BackendApplyDone {
+                source: UpdateSource::Dnf,
+                success: true,
+                needs_reboot: false,
+                error: None,
+            },
+            Event::ApplyComplete {
+                needs_reboot: false,
+            },
+            Event::StopApply {
+                during_transaction: false,
+            },
+        ],
+    );
+
+    // Authenticating(Apply)
+    let auth_apply = apply(ready_state(vec![dnf("kernel")]), Event::StartApply).unwrap();
+    assert_rejected(
+        &auth_apply,
+        vec![
+            Event::StartCheck { then_apply: false },
+            Event::StartCheck { then_apply: true },
+            Event::StartApply,
+            Event::SessionReady {
+                purpose: AuthPurpose::Check,
             },
             Event::BackendCheckDone {
                 source: UpdateSource::Dnf,
@@ -429,6 +475,8 @@ fn illegal_transitions() {
     assert_rejected(
         &checking,
         vec![
+            Event::StartCheck { then_apply: false },
+            Event::StartCheck { then_apply: true },
             Event::StartApply,
             Event::SessionReady {
                 purpose: AuthPurpose::Apply,
@@ -493,6 +541,8 @@ fn illegal_transitions() {
     assert_rejected(
         &running,
         vec![
+            Event::StartCheck { then_apply: false },
+            Event::StartCheck { then_apply: true },
             Event::StartApply,
             Event::SessionReady {
                 purpose: AuthPurpose::Check,
@@ -2678,4 +2728,284 @@ fn completed_and_unknown_progress_hints_preserve_release_note_and_stop_resets_re
     )
     .unwrap();
     assert!(matches!(stopped.phase, Phase::Failed { .. }));
+}
+
+#[test]
+fn start_check_rejected_in_flight_and_allowed_when_quiescent() {
+    let assert_state_unchanged = |before: &AppState, after: &AppState| {
+        assert_eq!(after.phase, before.phase);
+        assert_eq!(after.updates_listed_at, before.updates_listed_at);
+        assert_eq!(after.apply_when_ready, before.apply_when_ready);
+        assert_eq!(after.release_upgrade, before.release_upgrade);
+        assert_eq!(after.release_age_days, before.release_age_days);
+        assert_eq!(after.retry_apply_packages, before.retry_apply_packages);
+        assert_eq!(after.apply_mode, before.apply_mode);
+        assert_eq!(after.stopwatch.is_some(), before.stopwatch.is_some());
+    };
+
+    let in_flight = vec![
+        AppState {
+            phase: Phase::Authenticating {
+                purpose: AuthPurpose::Check,
+                packages: vec![],
+                last_checked: Some("5m ago".into()),
+            },
+            updates_listed_at: Some(SystemTime::UNIX_EPOCH),
+            apply_when_ready: true,
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Authenticating {
+                purpose: AuthPurpose::Apply,
+                packages: vec![dnf("kernel")],
+                last_checked: None,
+            },
+            apply_mode: ApplyMode::DownloadOnly,
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Checking {
+                packages_so_far: vec![dnf("openssl")],
+                soft_errors: vec!["warn".into()],
+                checked_sources: vec![UpdateSource::Dnf],
+            },
+            ..Default::default()
+        },
+        running_dnf(vec![dnf("kernel")]),
+    ];
+
+    for state in &in_flight {
+        assert!(
+            !state.can_start_check(),
+            "expected can_start_check() == false in {}",
+            phase_name(&state.phase)
+        );
+        for then_apply in [false, true] {
+            let mut copy = state.clone();
+            let err = reduce(&mut copy, Event::StartCheck { then_apply }).unwrap_err();
+            assert!(matches!(err, TransitionError::Invalid { .. }));
+            assert_state_unchanged(state, &copy);
+        }
+    }
+
+    let quiescent = vec![
+        AppState::default(),
+        AppState {
+            phase: Phase::Idle(IdleScreen::Current {
+                checked_at: "just now".into(),
+                detail: None,
+            }),
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Idle(IdleScreen::Warning {
+                title: "warn",
+                detail: "details".into(),
+                checked_at: None,
+            }),
+            ..Default::default()
+        },
+        ready_state(vec![dnf("kernel")]),
+        AppState {
+            phase: Phase::Done {
+                packages: vec![dnf("kernel")],
+                duration: "10s".into(),
+                needs_reboot: false,
+                failed: 0,
+                failure_reasons: vec![],
+            },
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Failed {
+                title: "err".into(),
+                detail: "detail".into(),
+                retry: RetryAction::CheckAgain,
+            },
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Failed {
+                title: "err".into(),
+                detail: "detail".into(),
+                retry: RetryAction::RetryApply,
+            },
+            retry_apply_packages: vec![dnf("kernel")],
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Failed {
+                title: "err".into(),
+                detail: "detail".into(),
+                retry: RetryAction::Reboot,
+            },
+            ..Default::default()
+        },
+    ];
+
+    for state in &quiescent {
+        assert!(
+            state.can_start_check(),
+            "expected can_start_check() == true in {:?}",
+            state.phase
+        );
+        for then_apply in [false, true] {
+            let next = apply(state.clone(), Event::StartCheck { then_apply }).unwrap();
+            assert!(matches!(
+                next.phase,
+                Phase::Authenticating {
+                    purpose: AuthPurpose::Check,
+                    ..
+                }
+            ));
+            assert_eq!(next.apply_when_ready, then_apply);
+        }
+    }
+}
+
+#[test]
+fn eligibility_predicates_match_reduce_across_all_phases() {
+    let p1 = dnf("alpha");
+    let p2 = dnf("beta");
+    let p3 = flatpak("org.app.Gamma");
+
+    let states = vec![
+        AppState::default(),
+        AppState {
+            phase: Phase::Idle(IdleScreen::Current {
+                checked_at: "just now".into(),
+                detail: None,
+            }),
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Idle(IdleScreen::Warning {
+                title: "warn",
+                detail: "detail".into(),
+                checked_at: Some("1h ago".into()),
+            }),
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Authenticating {
+                purpose: AuthPurpose::Check,
+                packages: vec![],
+                last_checked: None,
+            },
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Authenticating {
+                purpose: AuthPurpose::Apply,
+                packages: vec![p1.clone()],
+                last_checked: None,
+            },
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Checking {
+                packages_so_far: vec![p1.clone()],
+                soft_errors: vec![],
+                checked_sources: vec![UpdateSource::Dnf],
+            },
+            ..Default::default()
+        },
+        ready_state(vec![]),
+        ready_state(vec![p1.clone(), p2.clone(), p3.clone()]),
+        running_dnf(vec![p1.clone()]),
+        AppState {
+            phase: Phase::Done {
+                packages: vec![p1.clone()],
+                duration: "5s".into(),
+                needs_reboot: false,
+                failed: 0,
+                failure_reasons: vec![],
+            },
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Failed {
+                title: "err".into(),
+                detail: "detail".into(),
+                retry: RetryAction::CheckAgain,
+            },
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Failed {
+                title: "err".into(),
+                detail: "detail".into(),
+                retry: RetryAction::Reboot,
+            },
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Failed {
+                title: "err".into(),
+                detail: "detail".into(),
+                retry: RetryAction::RetryApply,
+            },
+            retry_apply_packages: vec![],
+            ..Default::default()
+        },
+        AppState {
+            phase: Phase::Failed {
+                title: "err".into(),
+                detail: "detail".into(),
+                retry: RetryAction::RetryApply,
+            },
+            retry_apply_packages: vec![p1.clone(), p2.clone()],
+            ..Default::default()
+        },
+    ];
+
+    let selections = vec![
+        vec![],
+        vec!["dnf:nonexistent.x86_64:1.0".to_string()],
+        vec![p1.id.clone()],
+        vec![p1.id.clone(), p2.id.clone()],
+        vec!["dnf:nonexistent.x86_64:1.0".to_string(), p3.id.clone()],
+    ];
+
+    for state in &states {
+        // can_start_check vs Event::StartCheck
+        for then_apply in [false, true] {
+            let expected = state.can_start_check();
+            let actual = reduce(&mut state.clone(), Event::StartCheck { then_apply }).is_ok();
+            assert_eq!(
+                actual, expected,
+                "can_start_check mismatch in {:?}",
+                state.phase
+            );
+        }
+
+        // can_start_apply vs Event::StartApply
+        let expected_apply = state.can_start_apply();
+        let actual_apply = reduce(&mut state.clone(), Event::StartApply).is_ok();
+        assert_eq!(
+            actual_apply, expected_apply,
+            "can_start_apply mismatch in {:?}",
+            state.phase
+        );
+
+        // can_start_selective_apply vs Event::StartSelectiveApply
+        for selected_ids in &selections {
+            let expected_sel = state.can_start_selective_apply(selected_ids);
+            for mode in [ApplyMode::Live, ApplyMode::DownloadOnly] {
+                let actual_sel = reduce(
+                    &mut state.clone(),
+                    Event::StartSelectiveApply {
+                        selected_ids: selected_ids.clone(),
+                        mode,
+                    },
+                )
+                .is_ok();
+                assert_eq!(
+                    actual_sel, expected_sel,
+                    "can_start_selective_apply mismatch in {:?} for {:?} / {mode:?}",
+                    state.phase, selected_ids
+                );
+            }
+        }
+    }
 }

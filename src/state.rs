@@ -180,6 +180,58 @@ impl AppState {
         }
     }
 
+    /// Whether [`Event::StartCheck`] is accepted from the current state.
+    pub fn can_start_check(&self) -> bool {
+        match &self.phase {
+            Phase::Idle(_) | Phase::Ready { .. } | Phase::Done { .. } | Phase::Failed { .. } => {
+                true
+            }
+            Phase::Authenticating { .. } | Phase::Checking { .. } | Phase::Running(_) => false,
+        }
+    }
+
+    /// Whether [`Event::StartApply`] is accepted from the current state.
+    pub fn can_start_apply(&self) -> bool {
+        match &self.phase {
+            Phase::Ready { packages, .. } => !packages.is_empty(),
+            Phase::Failed {
+                retry: RetryAction::RetryApply,
+                ..
+            } => !self.retry_apply_packages.is_empty(),
+            Phase::Idle(_)
+            | Phase::Authenticating { .. }
+            | Phase::Checking { .. }
+            | Phase::Running(_)
+            | Phase::Done { .. }
+            | Phase::Failed { .. } => false,
+        }
+    }
+
+    /// Whether [`Event::StartSelectiveApply`] with `selected_ids` is accepted from the current state.
+    pub fn can_start_selective_apply(&self, selected_ids: &[String]) -> bool {
+        match &self.phase {
+            Phase::Ready { packages, .. } => packages
+                .iter()
+                .any(|p| selected_ids.iter().any(|id| id == &p.id)),
+            Phase::Failed {
+                retry: RetryAction::RetryApply,
+                ..
+            } if !self.retry_apply_packages.is_empty() => {
+                selected_ids.is_empty()
+                    || self
+                        .retry_apply_packages
+                        .iter()
+                        .any(|p| selected_ids.iter().any(|id| id == &p.id))
+            }
+            Phase::Idle(_)
+            | Phase::Authenticating { .. }
+            | Phase::Checking { .. }
+            | Phase::Running(_)
+            | Phase::Done { .. }
+            | Phase::Failed { .. } => false,
+        }
+    }
+
     pub fn packages(&self) -> &[Package] {
         match &self.phase {
             Phase::Authenticating { packages, .. } => packages,
@@ -298,6 +350,9 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
             Ok(())
         }
         Event::StartCheck { then_apply } => {
+            if !state.can_start_check() {
+                return Err(invalid(state, "StartCheck"));
+            }
             let last_checked = match &state.phase {
                 Phase::Idle(screen) => idle_checked_at(screen),
                 _ => None,

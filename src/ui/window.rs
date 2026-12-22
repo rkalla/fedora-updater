@@ -1088,7 +1088,7 @@ pub fn build(app: &Application) {
         auth_cancel.connect_clicked(move |_| {
             cancel_background_work();
             clear_console(&console, &widgets);
-            dispatch(&state, &console, &widgets, Event::CancelAuth, true);
+            let _ = dispatch(&state, &console, &widgets, Event::CancelAuth, true);
         });
     }
     {
@@ -1100,7 +1100,7 @@ pub fn build(app: &Application) {
             if clean_done {
                 clear_console(&console, &widgets);
             }
-            dispatch(&state, &console, &widgets, Event::ResetToIdle, true);
+            let _ = dispatch(&state, &console, &widgets, Event::ResetToIdle, true);
         });
     }
     {
@@ -1976,13 +1976,18 @@ fn start_check(
     tx: async_channel::Sender<WorkerMsg>,
     then_apply: bool,
 ) {
+    if !state.borrow().can_start_check() {
+        let _ = dispatch(state, console, widgets, Event::StartCheck { then_apply }, true);
+        return;
+    }
+
     let config = widgets.prefs.borrow().source_config();
     let ostree = widgets.ostree_booted.get();
     if config.all_disabled_for_host(ostree) {
         widgets.toast.add_toast(Toast::new(
             "All update sources are disabled. Enable a source in Preferences.",
         ));
-        dispatch(
+        let _ = dispatch(
             state,
             console,
             widgets,
@@ -1997,15 +2002,20 @@ fn start_check(
     }
 
     prepare_for_operation(console, widgets);
-    dispatch(state, console, widgets, Event::StartCheck { then_apply }, true);
-    if !check_requires_helper_auth(ostree, widgets.native_dnf_available.get(), &config) {
-        dispatch(
+    if dispatch(state, console, widgets, Event::StartCheck { then_apply }, true).is_err() {
+        return;
+    }
+    if !check_requires_helper_auth(ostree, widgets.native_dnf_available.get(), &config)
+        && dispatch(
             state,
             console,
             widgets,
             session_started_event(AuthPurpose::Check),
             true,
-        );
+        )
+        .is_err()
+    {
+        return;
     }
     run_check_with_config(tx, config);
 }
@@ -2045,12 +2055,52 @@ fn trigger_apply_from_ready(
     }
 }
 
+fn run_apply_transition(
+    state: &Rc<RefCell<AppState>>,
+    console: &Rc<RefCell<ConsoleBuffer>>,
+    widgets: &Rc<Widgets>,
+    tx: async_channel::Sender<WorkerMsg>,
+    event: Event,
+    mode: ApplyMode,
+) {
+    widgets.last_output.set(None);
+    *widgets.cache_cursor.borrow_mut() = None;
+    widgets.sidebar.reset_throughput();
+    prepare_for_operation(console, widgets);
+    if dispatch(state, console, widgets, event, true).is_err() {
+        return;
+    }
+    let packages = state.borrow().packages().to_vec();
+    if apply_skips_helper_auth_ui(
+        &packages,
+        mode,
+        widgets.native_dnf_available.get(),
+        widgets.native_fwupd_available.get(),
+    ) && dispatch(
+        state,
+        console,
+        widgets,
+        session_started_event(AuthPurpose::Apply),
+        true,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let config = widgets.prefs.borrow().source_config();
+    run_apply_all_with_mode_and_config(tx, packages, mode, config);
+}
+
 fn begin_apply(
     state: &Rc<RefCell<AppState>>,
     console: &Rc<RefCell<ConsoleBuffer>>,
     widgets: &Rc<Widgets>,
     tx: async_channel::Sender<WorkerMsg>,
 ) {
+    if !state.borrow().can_start_apply() {
+        let _ = dispatch(state, console, widgets, Event::StartApply, true);
+        return;
+    }
     let mode = widgets.apply_mode.get();
     if mode != ApplyMode::Live {
         let ids: Vec<String> = state
@@ -2064,28 +2114,7 @@ fn begin_apply(
             return;
         }
     }
-    widgets.last_output.set(None);
-    *widgets.cache_cursor.borrow_mut() = None;
-    widgets.sidebar.reset_throughput();
-    prepare_for_operation(console, widgets);
-    let packages = state.borrow().packages().to_vec();
-    dispatch(state, console, widgets, Event::StartApply, true);
-    if apply_skips_helper_auth_ui(
-        &packages,
-        ApplyMode::Live,
-        widgets.native_dnf_available.get(),
-        widgets.native_fwupd_available.get(),
-    ) {
-        dispatch(
-            state,
-            console,
-            widgets,
-            session_started_event(AuthPurpose::Apply),
-            true,
-        );
-    }
-    let config = widgets.prefs.borrow().source_config();
-    run_apply_all_with_mode_and_config(tx, packages, ApplyMode::Live, config);
+    run_apply_transition(state, console, widgets, tx, Event::StartApply, ApplyMode::Live);
 }
 
 fn begin_apply_selected(
@@ -2096,38 +2125,24 @@ fn begin_apply_selected(
     selected_ids: Vec<String>,
     mode: ApplyMode,
 ) {
-    widgets.last_output.set(None);
-    *widgets.cache_cursor.borrow_mut() = None;
-    widgets.sidebar.reset_throughput();
-    prepare_for_operation(console, widgets);
-    dispatch(
-        state,
-        console,
-        widgets,
-        Event::StartSelectiveApply { selected_ids, mode },
-        true,
-    );
-    let packages = state.borrow().packages().to_vec();
-    if apply_skips_helper_auth_ui(
-        &packages,
-        mode,
-        widgets.native_dnf_available.get(),
-        widgets.native_fwupd_available.get(),
-    ) {
-        dispatch(
+    if !state.borrow().can_start_selective_apply(&selected_ids) {
+        let _ = dispatch(
             state,
             console,
             widgets,
-            session_started_event(AuthPurpose::Apply),
+            Event::StartSelectiveApply { selected_ids, mode },
             true,
         );
+        return;
     }
-    let config = widgets.prefs.borrow().source_config();
-    run_apply_all_with_mode_and_config(tx, packages, mode, config);
-}
-
-fn can_start_apply(state: &AppState) -> bool {
-    matches!(&state.phase, Phase::Ready { packages, .. } if !packages.is_empty())
+    run_apply_transition(
+        state,
+        console,
+        widgets,
+        tx,
+        Event::StartSelectiveApply { selected_ids, mode },
+        mode,
+    );
 }
 
 fn dispatch(
@@ -2136,9 +2151,9 @@ fn dispatch(
     widgets: &Rc<Widgets>,
     event: Event,
     show_toast: bool,
-) {
+) -> Result<(), state::TransitionError> {
     let result = state::reduce(&mut state.borrow_mut(), event);
-    match result {
+    match &result {
         Ok(()) => render(&state.borrow(), &console.borrow(), widgets),
         Err(e) if show_toast => {
             eprintln!("state error: {e}");
@@ -2150,6 +2165,7 @@ fn dispatch(
             eprintln!("ignored worker event: {e}");
         }
     }
+    result
 }
 
 /// Stores `SessionReady` for a helper `SessionStarted`. Returns whether that
@@ -2422,11 +2438,11 @@ fn handle_worker_with_reboot(
         widgets.last_output.set(Some(Instant::now()));
     }
 
-    dispatch(state, console, widgets, ev, false);
+    let _ = dispatch(state, console, widgets, ev, false);
 
     let apply_now = if check_finished {
         let borrowed = state.borrow();
-        borrowed.apply_when_ready && can_start_apply(&borrowed)
+        borrowed.apply_when_ready && borrowed.can_start_apply()
     } else {
         false
     };
@@ -2850,7 +2866,7 @@ fn stop_apply(
     cancel_background_work();
     kill_recorded_helper();
     kill_recorded_local_command();
-    dispatch(
+    let _ = dispatch(
         state,
         console,
         widgets,
@@ -3140,7 +3156,7 @@ fn spawn_release_lookup(
     let widgets = widgets.clone();
     glib::spawn_future_local(async move {
         if let Ok(offer) = rx.recv().await {
-            dispatch(
+            let _ = dispatch(
                 &state,
                 &console,
                 &widgets,
@@ -4724,7 +4740,8 @@ mod tests {
         };
 
         // Normal check + apply replay through handle_worker_with with zero RefCell panics.
-        super::dispatch(&state, &console, &widgets, Event::StartCheck { then_apply: false }, false);
+        super::dispatch(&state, &console, &widgets, Event::StartCheck { then_apply: false }, false)
+            .expect("StartCheck");
         assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("auth"));
 
         feed(WorkerMsg::SessionStarted);
@@ -4781,7 +4798,7 @@ mod tests {
         assert_eq!(widgets.ready_queue.total_count(), 2);
 
         // Apply flow via handle_worker_with.
-        super::dispatch(&state, &console, &widgets, Event::StartApply, false);
+        super::dispatch(&state, &console, &widgets, Event::StartApply, false).expect("StartApply");
         assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("auth"));
         feed(WorkerMsg::SessionStarted);
         assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("running"));
@@ -5037,12 +5054,14 @@ mod tests {
         // Stale refresh replay (then_apply: true) invokes auto-apply callback cleanly on CheckComplete
         // without emitting a premature Ready notification.
         super::withdraw_completion_notification(&widgets);
-        super::dispatch(&state, &console, &widgets, Event::ResetToIdle, false);
+        super::dispatch(&state, &console, &widgets, Event::ResetToIdle, false)
+            .expect("ResetToIdle");
         assert_eq!(
             *widgets.reboot_monitor.borrow(),
             super::RebootMonitorState::default()
         );
-        super::dispatch(&state, &console, &widgets, Event::StartCheck { then_apply: true }, false);
+        super::dispatch(&state, &console, &widgets, Event::StartCheck { then_apply: true }, false)
+            .expect("StartCheck then_apply");
         feed(WorkerMsg::SessionStarted);
         feed(WorkerMsg::Event(Event::CheckComplete {
             packages: vec![dnf_pkg],
@@ -6759,6 +6778,7 @@ mod tests {
         verify_preferences_dialog_and_dynamic_sidebar();
         verify_ostree_ui_adaptation();
         verify_cleanup_and_custom_hooks_ui();
+        verify_fail_closed_dispatch_and_operation_guards();
     }
 
     fn collect_widget_labels(root: &gtk::Widget, out: &mut Vec<String>) {
@@ -7068,6 +7088,184 @@ mod tests {
             assert!(!log_path.exists());
             assert!(!handle.run_log_clear_button.is_sensitive());
         }
+
+        gtk::prelude::GtkWindowExt::destroy(&widgets.window);
+    }
+
+    fn verify_fail_closed_dispatch_and_operation_guards() {
+        use fedora_updater::console::ConsoleBuffer;
+        use fedora_updater::model::{ApplyMode, AuthPurpose, IdleScreen, Package, UpdateSource};
+        use fedora_updater::orchestrator::WorkerMsg;
+        use fedora_updater::state::{AppState, Event, Phase, RunningState, TransitionError};
+        use std::cell::RefCell;
+        use std::path::PathBuf;
+        use std::rc::Rc;
+        use std::time::Instant;
+
+        let make_pkg = |name: &str| Package::new_dnf(name, "x86_64", "1.0-1.fc44", "updates");
+        let ready_pkgs = vec![make_pkg("alpha"), make_pkg("beta"), make_pkg("gamma")];
+
+        let widgets = super::Widgets::for_test();
+        let console = Rc::new(RefCell::new(ConsoleBuffer::new(100)));
+        console
+            .borrow_mut()
+            .push_committed_tagged("dnf", "keep me");
+        let sentinel_time = Instant::now();
+        let sentinel_cursor = Some((PathBuf::from("/tmp/sentinel"), 42u64));
+        widgets.last_output.set(Some(sentinel_time));
+        *widgets.cache_cursor.borrow_mut() = sentinel_cursor.clone();
+
+        let (tx, rx) = async_channel::unbounded::<WorkerMsg>();
+
+        // 1) Ready: rejected StartSelectiveApply (stale IDs and empty IDs) must NOT clear UI,
+        //    fall through to all 3 Ready packages, or spawn a worker.
+        let ready_state = Rc::new(RefCell::new(AppState {
+            phase: Phase::Ready {
+                packages: ready_pkgs.clone(),
+                soft_errors: vec![],
+            },
+            ..Default::default()
+        }));
+
+        let err = super::dispatch(
+            &ready_state,
+            &console,
+            &widgets,
+            Event::StartSelectiveApply {
+                selected_ids: vec!["dnf:nonexistent.x86_64:1.0".into()],
+                mode: ApplyMode::Live,
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(err, TransitionError::Invalid { .. }));
+
+        for bad_ids in [
+            vec!["dnf:nonexistent.x86_64:1.0".to_string()],
+            Vec::<String>::new(),
+        ] {
+            super::begin_apply_selected(
+                &ready_state,
+                &console,
+                &widgets,
+                tx.clone(),
+                bad_ids,
+                ApplyMode::Live,
+            );
+            match &ready_state.borrow().phase {
+                Phase::Ready { packages, .. } => assert_eq!(packages, &ready_pkgs),
+                other => panic!("expected Phase::Ready untouched, got {other:?}"),
+            }
+            assert!(console.borrow().full_text().contains("keep me"));
+            assert_eq!(widgets.last_output.get(), Some(sentinel_time));
+            assert_eq!(*widgets.cache_cursor.borrow(), sentinel_cursor);
+            assert_eq!(tx.sender_count(), 1);
+            assert!(rx.try_recv().is_err());
+        }
+
+        // 2) Running: begin_apply (Live & DownloadOnly) and start_check (both then_apply flags,
+        //    including with all sources disabled) must abort before touching state or spawning work.
+        let mut running = RunningState::new(vec![make_pkg("kernel")]);
+        running.current_source = Some(UpdateSource::Dnf);
+        let running_phase = Phase::Running(running);
+        let running_state = Rc::new(RefCell::new(AppState {
+            phase: running_phase.clone(),
+            ..Default::default()
+        }));
+
+        for mode in [ApplyMode::Live, ApplyMode::DownloadOnly] {
+            widgets.apply_mode.set(mode);
+            super::begin_apply(&running_state, &console, &widgets, tx.clone());
+            assert_eq!(running_state.borrow().phase, running_phase);
+            assert!(console.borrow().full_text().contains("keep me"));
+            assert_eq!(widgets.last_output.get(), Some(sentinel_time));
+            assert_eq!(*widgets.cache_cursor.borrow(), sentinel_cursor);
+            assert_eq!(tx.sender_count(), 1);
+            assert!(rx.try_recv().is_err());
+        }
+        widgets.apply_mode.set(ApplyMode::Live);
+
+        for then_apply in [false, true] {
+            super::start_check(&running_state, &console, &widgets, tx.clone(), then_apply);
+            assert_eq!(running_state.borrow().phase, running_phase);
+            assert!(console.borrow().full_text().contains("keep me"));
+            assert_eq!(widgets.last_output.get(), Some(sentinel_time));
+            assert_eq!(*widgets.cache_cursor.borrow(), sentinel_cursor);
+            assert_eq!(tx.sender_count(), 1);
+            assert!(rx.try_recv().is_err());
+        }
+
+        // Even with all sources disabled, start_check during Running must NOT emit Event::Fail.
+        {
+            let mut prefs = widgets.prefs.borrow_mut();
+            for src in UpdateSource::ALL {
+                prefs.set_source_enabled(src.pref_key(), false);
+            }
+        }
+        super::start_check(&running_state, &console, &widgets, tx.clone(), false);
+        assert_eq!(running_state.borrow().phase, running_phase);
+        assert!(console.borrow().full_text().contains("keep me"));
+        assert_eq!(tx.sender_count(), 1);
+        assert!(rx.try_recv().is_err());
+        {
+            let mut prefs = widgets.prefs.borrow_mut();
+            *prefs = super::super::prefs::UiPrefs::default();
+        }
+
+        // 3) Authenticating & Checking: start_check must leave phase and console untouched.
+        for in_flight_phase in [
+            Phase::Authenticating {
+                purpose: AuthPurpose::Check,
+                packages: vec![],
+                last_checked: None,
+            },
+            Phase::Authenticating {
+                purpose: AuthPurpose::Apply,
+                packages: vec![make_pkg("kernel")],
+                last_checked: None,
+            },
+            Phase::Checking {
+                packages_so_far: vec![],
+                soft_errors: vec![],
+                checked_sources: vec![],
+            },
+        ] {
+            let st = Rc::new(RefCell::new(AppState {
+                phase: in_flight_phase.clone(),
+                ..Default::default()
+            }));
+            super::start_check(&st, &console, &widgets, tx.clone(), false);
+            assert_eq!(st.borrow().phase, in_flight_phase);
+            assert!(console.borrow().full_text().contains("keep me"));
+            assert_eq!(tx.sender_count(), 1);
+            assert!(rx.try_recv().is_err());
+        }
+
+        // 4) Idle(Fresh): begin_apply (Live & DownloadOnly) and begin_apply_selected must fail closed.
+        let idle_state = Rc::new(RefCell::new(AppState::default()));
+        for mode in [ApplyMode::Live, ApplyMode::DownloadOnly] {
+            widgets.apply_mode.set(mode);
+            super::begin_apply(&idle_state, &console, &widgets, tx.clone());
+            assert_eq!(idle_state.borrow().phase, Phase::Idle(IdleScreen::Fresh));
+            assert!(console.borrow().full_text().contains("keep me"));
+            assert_eq!(widgets.last_output.get(), Some(sentinel_time));
+            assert_eq!(*widgets.cache_cursor.borrow(), sentinel_cursor);
+            assert_eq!(tx.sender_count(), 1);
+            assert!(rx.try_recv().is_err());
+        }
+        widgets.apply_mode.set(ApplyMode::Live);
+        super::begin_apply_selected(
+            &idle_state,
+            &console,
+            &widgets,
+            tx.clone(),
+            vec![ready_pkgs[0].id.clone()],
+            ApplyMode::Live,
+        );
+        assert_eq!(idle_state.borrow().phase, Phase::Idle(IdleScreen::Fresh));
+        assert!(console.borrow().full_text().contains("keep me"));
+        assert_eq!(tx.sender_count(), 1);
+        assert!(rx.try_recv().is_err());
 
         gtk::prelude::GtkWindowExt::destroy(&widgets.window);
     }
