@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! → RUN check-dnf
-//! ← (raw command stdout/stderr lines)
+//! ← __LINE__ (committed command stdout/stderr line)
+//! ← __DRAW__ (live carriage-return progress update)
 //! ← __END__ <exit_code>
 //! → QUIT
 //! ← __BYE__
@@ -14,6 +15,8 @@
 pub const END_PREFIX: &str = "__END__ ";
 pub const BYE_LINE: &str = "__BYE__";
 pub const HELLO_LINE: &str = "__READY__ fedora-updater-helper";
+/// A committed stdout/stderr line from the helper's child command.
+pub const LINE_PREFIX: &str = "__LINE__ ";
 /// A carriage-return progress update. The GUI replaces the open console line.
 pub const DRAW_PREFIX: &str = "__DRAW__ ";
 
@@ -26,12 +29,44 @@ pub enum HelperOutput {
     Draw(String),
 }
 
+/// One framed record emitted by the helper during a `RUN` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperFrame {
+    Output(HelperOutput),
+    End(i32),
+}
+
+/// Strictly decode a wire-framed helper data record (`__LINE__ ` or `__DRAW__ `).
+///
+/// Checks `LINE_PREFIX` before `DRAW_PREFIX` so a committed child line
+/// beginning with literal `__DRAW__ ` is never reclassified as a live draw.
+pub fn parse_helper_output(line: &str) -> Option<HelperOutput> {
+    if let Some(text) = line.strip_prefix(LINE_PREFIX) {
+        Some(HelperOutput::Line(text.to_string()))
+    } else {
+        line.strip_prefix(DRAW_PREFIX)
+            .map(|text| HelperOutput::Draw(text.to_string()))
+    }
+}
+
+/// Parse a single line emitted by `--helper` during a `RUN` command.
+///
+/// Data frames (`__LINE__ `, `__DRAW__ `) are checked before `parse_end_line`
+/// so child output containing literal `__END__ 0` or `__BYE__` can never spoof
+/// a control frame. Any unframed line returns `Err(...)`.
+pub fn parse_helper_frame(line: &str) -> Result<HelperFrame, String> {
+    if let Some(output) = parse_helper_output(line) {
+        return Ok(HelperFrame::Output(output));
+    }
+    if let Some(code) = parse_end_line(line) {
+        return Ok(HelperFrame::End(code));
+    }
+    Err(format!("unframed helper output: {line}"))
+}
+
 /// Separate a live progress record from a committed line.
 pub fn split_helper_line(line: &str) -> HelperOutput {
-    match line.strip_prefix(DRAW_PREFIX) {
-        Some(text) => HelperOutput::Draw(text.to_string()),
-        None => HelperOutput::Line(line.to_string()),
-    }
+    parse_helper_output(line).unwrap_or_else(|| HelperOutput::Line(line.to_string()))
 }
 
 /// Allowlisted privileged operations the helper will execute.
@@ -325,6 +360,73 @@ mod tests {
             split_helper_line("__END__ 0"),
             HelperOutput::Line("__END__ 0".into())
         );
+    }
+
+    #[test]
+    fn line_framing_prevents_control_marker_spoofing() {
+        assert_eq!(LINE_PREFIX, "__LINE__ ");
+
+        for (wire, expected_text) in [
+            ("__LINE__ __END__ 0", "__END__ 0"),
+            ("__LINE__ __END__ 1", "__END__ 1"),
+            ("__LINE__ __DRAW__ fake", "__DRAW__ fake"),
+            ("__LINE__ __BYE__", "__BYE__"),
+            ("__LINE__ __LINE__ nested", "__LINE__ nested"),
+            ("__LINE__ ", ""),
+        ] {
+            assert_eq!(
+                parse_helper_output(wire),
+                Some(HelperOutput::Line(expected_text.into())),
+                "parse_helper_output({wire:?})"
+            );
+            assert_eq!(
+                parse_helper_frame(wire),
+                Ok(HelperFrame::Output(HelperOutput::Line(
+                    expected_text.into()
+                ))),
+                "parse_helper_frame({wire:?})"
+            );
+            assert_eq!(
+                split_helper_line(wire),
+                HelperOutput::Line(expected_text.into()),
+                "split_helper_line({wire:?})"
+            );
+        }
+
+        assert_eq!(
+            parse_helper_output("__DRAW__ [26/26] grok-bot 40%"),
+            Some(HelperOutput::Draw("[26/26] grok-bot 40%".into()))
+        );
+        assert_eq!(
+            parse_helper_frame("__DRAW__ [26/26] grok-bot 40%"),
+            Ok(HelperFrame::Output(HelperOutput::Draw(
+                "[26/26] grok-bot 40%".into()
+            )))
+        );
+        assert_eq!(
+            parse_helper_output("__DRAW__ "),
+            Some(HelperOutput::Draw(String::new()))
+        );
+        assert_eq!(parse_helper_frame("__END__ 42"), Ok(HelperFrame::End(42)));
+
+        for unframed in [
+            "raw garbage",
+            "__END__ abc",
+            "__BYE__",
+            "__LINE__",
+            "__DRAW__",
+            "",
+        ] {
+            assert_eq!(
+                parse_helper_output(unframed),
+                None,
+                "expected None for unframed {unframed:?}"
+            );
+            assert!(
+                parse_helper_frame(unframed).is_err(),
+                "expected Err for unframed {unframed:?}"
+            );
+        }
     }
 
     #[test]

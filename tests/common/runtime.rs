@@ -21,7 +21,7 @@ use fedora_updater::backend::gnome_extensions::{
 use fedora_updater::backend::logind::RebootPreflight;
 use fedora_updater::backend::rpm_ostree::OstreeStatus;
 use fedora_updater::backend::{NativeOutcome, ProgressHint};
-use fedora_updater::helper_protocol::{HelperCommand, DRAW_PREFIX};
+use fedora_updater::helper_protocol::{HelperCommand, DRAW_PREFIX, LINE_PREFIX};
 use fedora_updater::model::{ApplyMode, Package};
 use fedora_updater::orchestrator::{OrchestratorRuntime, WorkCancel};
 use fedora_updater::privilege::SessionError;
@@ -30,7 +30,7 @@ use super::fixtures::{read_fixture, read_flatpak_fixture};
 
 /// Convert raw fixture output (possibly containing inline `\r` redraws or CRLF)
 /// into the wire lines emitted by `helper_mode` (`__DRAW__ ...` for redraws,
-/// plain strings for committed lines).
+/// `__LINE__ ...` for committed lines).
 pub fn fixture_to_helper_lines(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw_line in raw.split('\n') {
@@ -40,7 +40,7 @@ pub fn fixture_to_helper_lines(raw: &str) -> Vec<String> {
             for seg in head {
                 out.push(format!("{DRAW_PREFIX}{seg}"));
             }
-            out.push((*last).to_string());
+            out.push(format!("{LINE_PREFIX}{last}"));
         }
     }
     out

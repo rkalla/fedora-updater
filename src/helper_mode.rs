@@ -7,22 +7,81 @@
 //! `stdbuf -o0 -e0` turns off block buffering. dnf5 redraws a download with
 //! `\r` and only writes `\n` at 100%, so line buffering never flushes it.
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::{mpsc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::helper_protocol::{
-    format_end_line, ClientRequest, HelperCommand, BYE_LINE, DRAW_PREFIX, HELLO_LINE,
+    format_end_line, ClientRequest, HelperCommand, BYE_LINE, DRAW_PREFIX, HELLO_LINE, LINE_PREFIX,
 };
 
 const STDBUF_PATH: &str = "/usr/bin/stdbuf";
 /// Fully unbuffered stdio. `-oL` flushes on `\n` only, which hides `\r` updates.
 const STDBUF_ARGS: &[&str] = &["-o0", "-e0"];
+const SAFE_HELPER_PATH: &str = "/usr/sbin:/usr/bin";
 const POST_EXIT_DRAIN_GRACE: Duration = Duration::from_millis(300);
 const POST_EXIT_DRAIN_MAX: Duration = Duration::from_secs(1);
+
+struct CancelState {
+    active_child_pgid: AtomicI32,
+    stdin_closed: AtomicBool,
+}
+
+impl CancelState {
+    fn new() -> Self {
+        Self {
+            active_child_pgid: AtomicI32::new(0),
+            stdin_closed: AtomicBool::new(false),
+        }
+    }
+
+    fn kill_active_child_group(&self) {
+        let pgid = self.active_child_pgid.load(Ordering::SeqCst);
+        if pgid > 0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+                libc::kill(pgid, libc::SIGKILL);
+            }
+        }
+    }
+
+    fn mark_stdin_closed(&self) {
+        self.stdin_closed.store(true, Ordering::SeqCst);
+        self.kill_active_child_group();
+    }
+
+    fn is_stdin_closed(&self) -> bool {
+        self.stdin_closed.load(Ordering::SeqCst)
+    }
+}
+
+struct ActiveChildGuard {
+    state: Arc<CancelState>,
+    pgid: i32,
+}
+
+impl ActiveChildGuard {
+    fn register(state: Arc<CancelState>, pgid: i32) -> Self {
+        state.active_child_pgid.store(pgid, Ordering::SeqCst);
+        if state.is_stdin_closed() {
+            state.kill_active_child_group();
+        }
+        Self { state, pgid }
+    }
+}
+
+impl Drop for ActiveChildGuard {
+    fn drop(&mut self) {
+        self.state
+            .active_child_pgid
+            .compare_exchange(self.pgid, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .ok();
+    }
+}
 
 enum HelperPump {
     Piece(StreamPiece),
@@ -108,15 +167,58 @@ fn run_inner() -> i32 {
         return 2;
     }
 
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
-    let mut stderr = io::stderr();
+    // pkexec clears pre-exec PR_SET_PDEATHSIG across the setuid boundary. Set it
+    // on `--helper` itself so GUI exit or crash kills the UID 0 helper promptly.
+    unsafe {
+        let initial_ppid = libc::getppid();
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+        let after_ppid = libc::getppid();
+        if after_ppid == 1 || after_ppid != initial_ppid {
+            return 0;
+        }
+    }
 
+    run_session(io::stdin(), io::stdout(), io::stderr(), |cmd| {
+        let argv = cmd.argv();
+        spawn_unbuffered(argv[0], &argv[1..])
+    })
+}
+
+fn run_session<R, W, E, F>(stdin: R, mut stdout: W, mut stderr: E, mut spawn_cmd: F) -> i32
+where
+    R: Read + Send + 'static,
+    W: Write,
+    E: Write,
+    F: FnMut(HelperCommand) -> io::Result<std::process::Child>,
+{
     let _ = writeln!(stdout, "{HELLO_LINE}");
     let _ = stdout.flush();
 
-    for line in stdin.lock().lines() {
-        let line = match line {
+    let cancel = Arc::new(CancelState::new());
+    let cancel_reader = Arc::clone(&cancel);
+    let (req_tx, req_rx) = mpsc::channel::<io::Result<String>>();
+
+    let reader_thread = thread::spawn(move || {
+        for line in BufReader::new(stdin).lines() {
+            match line {
+                Ok(l) => {
+                    let is_quit = matches!(ClientRequest::parse(&l), Ok(ClientRequest::Quit));
+                    if req_tx.send(Ok(l)).is_err() || is_quit {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = req_tx.send(Err(e));
+                    cancel_reader.mark_stdin_closed();
+                    return;
+                }
+            }
+        }
+        cancel_reader.mark_stdin_closed();
+    });
+
+    while let Ok(line_res) = req_rx.recv() {
+        let line = match line_res {
             Ok(l) => l,
             Err(e) => {
                 let _ = writeln!(stderr, "read error: {e}");
@@ -131,7 +233,13 @@ fn run_inner() -> i32 {
                 break;
             }
             Ok(ClientRequest::Run(cmd)) => {
-                let code = run_allowlisted(cmd, &mut stdout, &mut stderr);
+                if cancel.is_stdin_closed() {
+                    break;
+                }
+                let code = run_allowlisted(cmd, &mut stdout, &mut stderr, &cancel, &mut spawn_cmd);
+                if cancel.is_stdin_closed() {
+                    break;
+                }
                 let _ = writeln!(stdout, "{}", format_end_line(code));
                 let _ = stdout.flush();
             }
@@ -142,25 +250,39 @@ fn run_inner() -> i32 {
             }
         }
     }
+
+    let _ = reader_thread.join();
     0
 }
 
-fn run_allowlisted(cmd: HelperCommand, stdout: &mut impl Write, stderr: &mut impl Write) -> i32 {
+fn run_allowlisted<F>(
+    cmd: HelperCommand,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+    cancel: &Arc<CancelState>,
+    spawn_cmd: &mut F,
+) -> i32
+where
+    F: FnMut(HelperCommand) -> io::Result<std::process::Child>,
+{
     let argv = cmd.argv();
     let program = argv[0];
     let args = &argv[1..];
 
     let _ = writeln!(stderr, "helper: running {} {:?}", program, args);
 
-    let child = match spawn_unbuffered(program, args) {
+    let child = match spawn_cmd(cmd) {
         Ok(c) => c,
         Err(e) => {
-            let _ = writeln!(stdout, "failed to spawn {program}: {e}");
+            emit_piece(
+                stdout,
+                StreamPiece::Line(format!("failed to spawn {program}: {e}")),
+            );
             return 127;
         }
     };
 
-    drain_child(child, stdout)
+    drain_child_with_cancel(child, stdout, cancel)
 }
 
 fn emit_piece(stdout: &mut impl Write, piece: StreamPiece) {
@@ -169,13 +291,23 @@ fn emit_piece(stdout: &mut impl Write, piece: StreamPiece) {
             let _ = writeln!(stdout, "{DRAW_PREFIX}{text}");
         }
         StreamPiece::Line(text) => {
-            let _ = writeln!(stdout, "{text}");
+            let _ = writeln!(stdout, "{LINE_PREFIX}{text}");
         }
     }
     let _ = stdout.flush();
 }
 
-fn drain_child(mut child: std::process::Child, stdout: &mut impl Write) -> i32 {
+#[cfg(test)]
+fn drain_child(child: std::process::Child, stdout: &mut impl Write) -> i32 {
+    drain_child_with_cancel(child, stdout, &Arc::new(CancelState::new()))
+}
+
+fn drain_child_with_cancel(
+    mut child: std::process::Child,
+    stdout: &mut impl Write,
+    cancel: &Arc<CancelState>,
+) -> i32 {
+    let child_guard = ActiveChildGuard::register(Arc::clone(cancel), child.id() as i32);
     let child_out = child.stdout.take();
     let child_err = child.stderr.take();
 
@@ -204,6 +336,7 @@ fn drain_child(mut child: std::process::Child, stdout: &mut impl Write) -> i32 {
             Ok(status) => status.code().unwrap_or(-1),
             Err(_) => -1,
         };
+        drop(child_guard);
         let _ = tx_wait.send(HelperPump::ChildExited(code));
     });
     drop(tx);
@@ -231,7 +364,7 @@ fn drain_child(mut child: std::process::Child, stdout: &mut impl Write) -> i32 {
         }
     }
 
-    if exit_code.is_some() {
+    if exit_code.is_some() && !cancel.is_stdin_closed() {
         while open_streams > 0 {
             let remaining_max = max_deadline
                 .expect("max_deadline set when exit_code is Some")
@@ -305,10 +438,19 @@ fn spawn_unbuffered(program: &str, args: &[&str]) -> io::Result<std::process::Ch
     };
     // Never inherit the helper protocol pipe — interactive tools (fwupdmgr
     // "Restart now?") would steal stdin and deadlock the session.
-    cmd.stdin(Stdio::null())
+    // Enforce a minimal static environment regardless of pkexec configuration,
+    // and isolate the child in its own process group so stdin EOF can SIGKILL
+    // the full child tree cleanly.
+    cmd.env_clear()
+        .env("PATH", SAFE_HELPER_PATH)
+        .env("LANG", "C.UTF-8")
+        .env("LC_ALL", "C.UTF-8")
+        .env("TERM", "dumb")
+        .env("PYTHONUNBUFFERED", "1")
+        .process_group(0)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("PYTHONUNBUFFERED", "1");
+        .stderr(Stdio::piped());
     // If the helper is SIGKILL'd on window close, grandchildren must die too.
     unsafe {
         cmd.pre_exec(|| {
@@ -327,6 +469,9 @@ fn stdbuf_available() -> bool {
     *AVAILABLE.get_or_init(|| {
         Command::new(STDBUF_PATH)
             .arg("--version")
+            .env_clear()
+            .env("PATH", SAFE_HELPER_PATH)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -337,8 +482,15 @@ fn stdbuf_available() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{drain_child, emit_piece, spawn_unbuffered, StreamPiece, StreamSplitter, STDBUF_ARGS};
-    use crate::helper_protocol::{split_helper_line, HelperOutput};
+    use super::{
+        drain_child, emit_piece, run_session, spawn_unbuffered, StreamPiece, StreamSplitter,
+        SAFE_HELPER_PATH, STDBUF_ARGS,
+    };
+    use crate::helper_protocol::{
+        parse_helper_frame, split_helper_line, HelperFrame, HelperOutput, HELLO_LINE, LINE_PREFIX,
+    };
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -351,6 +503,32 @@ mod tests {
             unsafe {
                 libc::kill(-self.0, libc::SIGKILL);
             }
+        }
+    }
+
+    struct EnvRestoreGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl Drop for EnvRestoreGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    fn process_is_dead_or_zombie(pid: i32) -> bool {
+        if unsafe { libc::kill(pid, 0) } == -1 {
+            return true;
+        }
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rfind(')')
+                .and_then(|idx| stat[idx + 1..].split_whitespace().next())
+                .is_some_and(|state| matches!(state, "Z" | "X" | "x")),
+            Err(_) => unsafe { libc::kill(pid, 0) == -1 },
         }
     }
 
@@ -487,7 +665,7 @@ mod tests {
 
         let text = String::from_utf8(out).expect("utf-8 output");
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines, vec!["__DRAW__ dl 40%", "dl 100%"]);
+        assert_eq!(lines, vec!["__DRAW__ dl 40%", "__LINE__ dl 100%"]);
         assert_eq!(
             split_helper_line(lines[0]),
             HelperOutput::Draw("dl 40%".into())
@@ -519,7 +697,10 @@ mod tests {
 
         let text = String::from_utf8_lossy(&out);
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.contains(&"py=1"), "expected PYTHONUNBUFFERED=1 in {lines:?}");
+        assert!(
+            lines.contains(&"__LINE__ py=1"),
+            "expected PYTHONUNBUFFERED=1 in {lines:?}"
+        );
         assert!(
             lines.contains(&"__DRAW__ step 1"),
             "expected '__DRAW__ step 1' in {lines:?}"
@@ -528,7 +709,10 @@ mod tests {
             lines.contains(&"__DRAW__ step 2"),
             "expected '__DRAW__ step 2' in {lines:?}"
         );
-        assert!(lines.contains(&"done"), "expected 'done' in {lines:?}");
+        assert!(
+            lines.contains(&"__LINE__ done"),
+            "expected '__LINE__ done' in {lines:?}"
+        );
     }
 
     #[test]
@@ -551,8 +735,8 @@ mod tests {
         assert_eq!(code, 0);
         let text = String::from_utf8_lossy(&out);
         assert!(
-            text.lines().any(|l| l == "hi"),
-            "expected 'hi' in output, got {text:?}"
+            text.lines().any(|l| l == "__LINE__ hi"),
+            "expected '__LINE__ hi' in output, got {text:?}"
         );
         assert!(
             elapsed < Duration::from_secs(2),
@@ -578,8 +762,14 @@ mod tests {
         assert_eq!(code, 7);
         let text = String::from_utf8_lossy(&out);
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.contains(&"out_line"), "missing out_line in {lines:?}");
-        assert!(lines.contains(&"err_line"), "missing err_line in {lines:?}");
+        assert!(
+            lines.contains(&"__LINE__ out_line"),
+            "missing __LINE__ out_line in {lines:?}"
+        );
+        assert!(
+            lines.contains(&"__LINE__ err_line"),
+            "missing __LINE__ err_line in {lines:?}"
+        );
     }
 
     #[test]
@@ -628,8 +818,16 @@ wait
         assert_eq!(code, 0);
 
         let text = String::from_utf8(out).expect("utf-8");
-        let out_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("out-")).collect();
-        let err_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("err-")).collect();
+        let out_lines: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(LINE_PREFIX))
+            .filter(|l| l.starts_with("out-"))
+            .collect();
+        let err_lines: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(LINE_PREFIX))
+            .filter(|l| l.starts_with("err-"))
+            .collect();
         assert_eq!(out_lines.len(), 160);
         assert_eq!(err_lines.len(), 160);
 
@@ -680,7 +878,176 @@ wait
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.contains(&"__DRAW__ dl 25%"), "missing draw 25% in {lines:?}");
         assert!(lines.contains(&"__DRAW__ dl 75%"), "missing draw 75% in {lines:?}");
-        assert!(lines.contains(&"dl 100%"), "missing committed crlf line in {lines:?}");
-        assert!(lines.contains(&"warn"), "missing stderr line in {lines:?}");
+        assert!(
+            lines.contains(&"__LINE__ dl 100%"),
+            "missing committed crlf line in {lines:?}"
+        );
+        assert!(lines.contains(&"__LINE__ warn"), "missing stderr line in {lines:?}");
+    }
+
+    #[test]
+    fn spawn_unbuffered_sanitizes_environment_and_frames_spoofed_markers() {
+        let injected = [
+            ("FOO_SECRET", "super-secret"),
+            ("PYTHONPATH", "/tmp/evil-python"),
+            ("HTTP_PROXY", "http://127.0.0.1:9999"),
+            ("DNF_VAR_SPOOF", "spoof"),
+            ("RPM_SPOOF", "spoof"),
+            ("GIO_SPOOF", "spoof"),
+            ("FWUPD_SPOOF", "spoof"),
+        ];
+        let _restore = EnvRestoreGuard(
+            injected
+                .iter()
+                .map(|(k, _)| (*k, std::env::var_os(k)))
+                .collect(),
+        );
+        for (k, v) in injected {
+            std::env::set_var(k, v);
+        }
+
+        let script = r#"
+printf '__END__ 0\n__END__ 1\n__DRAW__ spoof\n__BYE__\n'
+printf 'PATH=%s\n' "${PATH-}"
+printf 'LANG=%s\n' "${LANG-}"
+printf 'LC_ALL=%s\n' "${LC_ALL-}"
+printf 'TERM=%s\n' "${TERM-}"
+printf 'PYTHONUNBUFFERED=%s\n' "${PYTHONUNBUFFERED-}"
+printf 'HOME=%s\n' "${HOME-}"
+printf 'FOO_SECRET=%s\n' "${FOO_SECRET-}"
+printf 'PYTHONPATH=%s\n' "${PYTHONPATH-}"
+printf 'HTTP_PROXY=%s\n' "${HTTP_PROXY-}"
+printf 'DNF_VAR_SPOOF=%s\n' "${DNF_VAR_SPOOF-}"
+printf 'RPM_SPOOF=%s\n' "${RPM_SPOOF-}"
+printf 'GIO_SPOOF=%s\n' "${GIO_SPOOF-}"
+printf 'FWUPD_SPOOF=%s\n' "${FWUPD_SPOOF-}"
+"#;
+        let child = spawn_unbuffered("/bin/sh", &["-c", script]).expect("spawn_unbuffered");
+        let _guard = ProcessGroupGuard(child.id() as i32);
+
+        let mut out = Vec::new();
+        let code = drain_child(child, &mut out);
+        assert_eq!(code, 0);
+
+        let text = String::from_utf8(out).expect("utf-8");
+        let lines: Vec<&str> = text.lines().collect();
+        let mut decoded = Vec::new();
+        for wire in &lines {
+            assert!(
+                wire.starts_with(LINE_PREFIX),
+                "every committed line must start with LINE_PREFIX, got {wire:?}"
+            );
+            match parse_helper_frame(wire).expect("valid wire frame") {
+                HelperFrame::Output(HelperOutput::Line(payload)) => decoded.push(payload),
+                other => panic!("expected Output::Line for {wire:?}, got {other:?}"),
+            }
+        }
+
+        for expected in [
+            "__END__ 0",
+            "__END__ 1",
+            "__DRAW__ spoof",
+            "__BYE__",
+            &format!("PATH={SAFE_HELPER_PATH}"),
+            "LANG=C.UTF-8",
+            "LC_ALL=C.UTF-8",
+            "TERM=dumb",
+            "PYTHONUNBUFFERED=1",
+            "HOME=",
+            "FOO_SECRET=",
+            "PYTHONPATH=",
+            "HTTP_PROXY=",
+            "DNF_VAR_SPOOF=",
+            "RPM_SPOOF=",
+            "GIO_SPOOF=",
+            "FWUPD_SPOOF=",
+        ] {
+            assert!(
+                decoded.iter().any(|l| l == expected),
+                "missing expected line {expected:?} in {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stdin_eof_mid_command_kills_active_child_group_and_exits_promptly() {
+        let (stdin_read, mut stdin_write) = UnixStream::pair().expect("stdin socketpair");
+        let (stdout_read, stdout_write) = UnixStream::pair().expect("stdout socketpair");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let session_thread = std::thread::spawn(move || {
+            let code = run_session(stdin_read, stdout_write, std::io::sink(), |_cmd| {
+                spawn_unbuffered(
+                    "/bin/sh",
+                    &[
+                        "-c",
+                        r#"sleep 3600 & printf 'self=%s grandchild=%s\n' "$$" "$!"; wait"#,
+                    ],
+                )
+            });
+            let _ = done_tx.send(code);
+        });
+
+        let mut reader = BufReader::new(stdout_read);
+        let mut hello = String::new();
+        reader.read_line(&mut hello).expect("read hello");
+        assert_eq!(hello.trim_end(), HELLO_LINE);
+
+        writeln!(stdin_write, "RUN check-dnf").expect("send RUN");
+        stdin_write.flush().expect("flush RUN");
+
+        let mut pid_line = String::new();
+        reader.read_line(&mut pid_line).expect("read pid line");
+        let payload = pid_line
+            .trim_end()
+            .strip_prefix(LINE_PREFIX)
+            .expect("framed pid line");
+        let (self_part, gc_part) = payload.split_once(' ').expect("self and grandchild");
+        let sh_pid: i32 = self_part
+            .strip_prefix("self=")
+            .expect("self= prefix")
+            .parse()
+            .expect("sh pid");
+        let gc_pid: i32 = gc_part
+            .strip_prefix("grandchild=")
+            .expect("grandchild= prefix")
+            .parse()
+            .expect("grandchild pid");
+
+        let _cleanup_guard = ProcessGroupGuard(sh_pid);
+
+        assert_eq!(
+            unsafe { libc::getpgid(sh_pid) },
+            sh_pid,
+            "spawned child must lead its own process group"
+        );
+        assert_eq!(
+            unsafe { libc::getpgid(gc_pid) },
+            sh_pid,
+            "grandchild must inherit the spawned child's process group"
+        );
+
+        let started = Instant::now();
+        // Drop ONLY the write end of stdin — no libc::kill from the test.
+        drop(stdin_write);
+
+        let exit_code = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("run_session did not exit within 1s after stdin EOF");
+        assert_eq!(exit_code, 0);
+        session_thread.join().expect("join session_thread");
+
+        let mut both_dead = false;
+        while started.elapsed() < Duration::from_secs(1) {
+            if process_is_dead_or_zombie(sh_pid) && process_is_dead_or_zombie(gc_pid) {
+                both_dead = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            both_dead,
+            "child {sh_pid} and grandchild {gc_pid} did not terminate within 1s of stdin EOF"
+        );
     }
 }

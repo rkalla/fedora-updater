@@ -4377,7 +4377,7 @@ mod tests {
 
     #[test]
     fn live_draw_is_not_a_committed_console_line() {
-        use crate::helper_protocol::DRAW_PREFIX;
+        use crate::helper_protocol::{DRAW_PREFIX, LINE_PREFIX};
 
         let _guard = lock_work_gen();
         let (tx, rx) = async_channel::unbounded();
@@ -4409,6 +4409,26 @@ mod tests {
         let committed = rx.try_recv().expect("line event");
         assert!(matches!(committed, WorkerMsg::ConsoleLine { .. }));
         assert!(log.contains("[26/26] grok-bot 100%"));
+
+        // Framed committed lines containing literal control markers must be logged
+        // verbatim and never reclassified as live draws.
+        for spoof in ["__END__ 0", "__DRAW__ spoof", "__BYE__"] {
+            let returned =
+                accept_helper_line(&ch, "dnf", &mut log, &format!("{LINE_PREFIX}{spoof}"));
+            assert_eq!(returned, spoof);
+            let msg = rx.try_recv().expect("spoofed line event");
+            assert!(
+                matches!(
+                    &msg,
+                    WorkerMsg::ConsoleLine { tag, text } if tag == "dnf" && text == spoof
+                ),
+                "framed line {spoof:?} must emit ConsoleLine verbatim, got {msg:?}"
+            );
+            assert!(
+                log.contains(&format!("{spoof}\n")),
+                "log must contain verbatim {spoof:?}, got {log:?}"
+            );
+        }
     }
 
     #[test]

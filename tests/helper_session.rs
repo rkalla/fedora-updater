@@ -8,10 +8,12 @@ use std::sync::{mpsc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
-use fedora_updater::helper_protocol::{parse_end_line, HelperCommand, BYE_LINE, HELLO_LINE};
+use fedora_updater::helper_protocol::{
+    parse_end_line, split_helper_line, HelperCommand, HelperOutput, BYE_LINE, HELLO_LINE,
+};
 use fedora_updater::privilege::{
-    close_session, session_is_alive, with_direct_session_for_test, SessionError, SessionEvent,
-    HELPER_FLAG,
+    close_recorded_helper_stdin, close_session, session_is_alive, with_direct_session_for_test,
+    PrivilegedSession, SessionError, SessionEvent, HELPER_FLAG,
 };
 
 /// Prevents `Command::spawn` in sibling tests from inheriting a writable FD
@@ -261,7 +263,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     RUN*)
       sleep 3600 &
       child_pid=$!
-      printf 'child-pid=%s\n' "$child_pid"
+      printf '__LINE__ child-pid=%s\n' "$child_pid"
       wait
       ;;
   esac
@@ -277,10 +279,12 @@ done
             session.run_command(HelperCommand::CheckDnf, |ev| {
                 if !notified {
                     if let SessionEvent::Line(ref line) = ev {
-                        if let Some(pid_str) = line.strip_prefix("child-pid=") {
-                            if let Ok(pid) = pid_str.parse::<i32>() {
-                                notified = true;
-                                let _ = started_tx.send(Ok(pid));
+                        if let HelperOutput::Line(text) = split_helper_line(line) {
+                            if let Some(pid_str) = text.strip_prefix("child-pid=") {
+                                if let Ok(pid) = pid_str.parse::<i32>() {
+                                    notified = true;
+                                    let _ = started_tx.send(Ok(pid));
+                                }
                             }
                         }
                     }
@@ -345,9 +349,9 @@ printf '%s\n' '__READY__ fedora-updater-helper'
 while IFS= read -r line; do
   case "$line" in
     'RUN check-dnf')
-      printf 'pid=%s\n' "$$"
+      printf '__LINE__ pid=%s\n' "$$"
       printf '__DRAW__ progress 50%%\n'
-      printf 'done\n'
+      printf '__LINE__ done\n'
       printf '__END__ 0\n'
       ;;
     'RUN apply-dnf')
@@ -375,16 +379,21 @@ done
     let pid1 = events1
         .iter()
         .find_map(|ev| match ev {
-            SessionEvent::Line(l) => l.strip_prefix("pid=").map(str::to_string),
+            SessionEvent::Line(l) => match split_helper_line(l) {
+                HelperOutput::Line(text) => text.strip_prefix("pid=").map(str::to_string),
+                HelperOutput::Draw(_) => None,
+            },
             _ => None,
         })
         .expect("pid1");
-    assert!(events1
-        .iter()
-        .any(|ev| matches!(ev, SessionEvent::Line(l) if l == "__DRAW__ progress 50%")));
-    assert!(events1
-        .iter()
-        .any(|ev| matches!(ev, SessionEvent::Line(l) if l == "done")));
+    assert!(events1.iter().any(|ev| match ev {
+        SessionEvent::Line(l) => split_helper_line(l) == HelperOutput::Draw("progress 50%".into()),
+        _ => false,
+    }));
+    assert!(events1.iter().any(|ev| match ev {
+        SessionEvent::Line(l) => split_helper_line(l) == HelperOutput::Line("done".into()),
+        _ => false,
+    }));
     assert!(matches!(
         events1.last(),
         Some(SessionEvent::Finished { exit_code: 0 })
@@ -394,8 +403,10 @@ done
         let mut pid = None;
         let code = session.run_command(HelperCommand::CheckDnf, |ev| {
             if let SessionEvent::Line(l) = ev {
-                if let Some(p) = l.strip_prefix("pid=") {
-                    pid = Some(p.to_string());
+                if let HelperOutput::Line(text) = split_helper_line(&l) {
+                    if let Some(p) = text.strip_prefix("pid=") {
+                        pid = Some(p.to_string());
+                    }
                 }
             }
         })?;
@@ -415,8 +426,10 @@ done
         let mut pid = None;
         let code = session.run_command(HelperCommand::CheckDnf, |ev| {
             if let SessionEvent::Line(l) = ev {
-                if let Some(p) = l.strip_prefix("pid=") {
-                    pid = Some(p.to_string());
+                if let HelperOutput::Line(text) = split_helper_line(&l) {
+                    if let Some(p) = text.strip_prefix("pid=") {
+                        pid = Some(p.to_string());
+                    }
                 }
             }
         })?;
@@ -428,6 +441,120 @@ done
 
     close_session();
     assert!(!session_is_alive());
+}
+
+#[test]
+fn real_helper_exits_promptly_on_stdin_eof_without_sigkill() {
+    let _lock = SESSION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _cleanup = CloseSessionGuard::new();
+
+    let _guard = FORK_WRITE_LOCK.read().unwrap();
+    let mut session = PrivilegedSession::start_direct(&updater_bin())
+        .expect("start_direct real fedora-updater --helper");
+    drop(_guard);
+    assert!(session.is_running());
+
+    let started = std::time::Instant::now();
+    close_recorded_helper_stdin();
+
+    let mut exited = false;
+    while started.elapsed() < Duration::from_secs(1) {
+        if !session.is_running() {
+            exited = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        exited,
+        "real fedora-updater --helper did not exit within 1s after closing stdin"
+    );
+}
+
+#[test]
+fn close_recorded_helper_stdin_unblocks_in_flight_command_and_terminates_grandchild_without_sigkill()
+{
+    let _lock = SESSION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _cleanup = CloseSessionGuard::new();
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        "eof-cancel-helper",
+        r#"#!/bin/sh
+printf '%s\n' '__READY__ fedora-updater-helper'
+IFS= read -r _line || exit 0
+sleep 3600 &
+child_pid=$!
+printf '__LINE__ child-pid=%s\n' "$child_pid"
+cat >/dev/null
+kill -9 "$child_pid" 2>/dev/null || true
+wait "$child_pid" 2>/dev/null || true
+exit 0
+"#,
+    );
+
+    let (started_tx, started_rx) = mpsc::channel::<Result<i32, String>>();
+    let (done_tx, done_rx) = mpsc::channel();
+    let script_for_worker = script.clone();
+    let worker = thread::spawn(move || {
+        let mut notified = false;
+        let res = with_direct_session_for_test(&script_for_worker, |session| {
+            session.run_command(HelperCommand::CheckDnf, |ev| {
+                if !notified {
+                    if let SessionEvent::Line(ref line) = ev {
+                        if let HelperOutput::Line(text) = split_helper_line(line) {
+                            if let Some(pid_str) = text.strip_prefix("child-pid=") {
+                                if let Ok(pid) = pid_str.parse::<i32>() {
+                                    notified = true;
+                                    let _ = started_tx.send(Ok(pid));
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        });
+        if !notified {
+            let _ = started_tx.send(Err(format!("{res:?}")));
+        }
+        let _ = done_tx.send(res);
+    });
+
+    let grandchild_pid = started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("eof-cancel-helper timed out")
+        .expect("eof-cancel-helper did not start grandchild");
+
+    let started = std::time::Instant::now();
+    // Only close stdin — never send libc::kill from the client (simulates UID 1000 -> UID 0 EPERM).
+    close_recorded_helper_stdin();
+
+    let res = done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("worker stayed blocked >1s after close_recorded_helper_stdin");
+    assert!(
+        matches!(res, Err(SessionError::Closed)),
+        "expected SessionError::Closed on stdin EOF cancellation, got {res:?}"
+    );
+    worker.join().expect("join worker");
+
+    let mut grandchild_dead = false;
+    while started.elapsed() < Duration::from_secs(1) {
+        if process_is_dead_or_zombie(grandchild_pid) {
+            grandchild_dead = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        grandchild_dead,
+        "grandchild pid {grandchild_pid} survived stdin EOF cancellation"
+    );
 }
 
 #[test]

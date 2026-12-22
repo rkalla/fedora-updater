@@ -70,7 +70,10 @@ where
     let mut session = guard.take().expect("just ensured Some");
     let result = f(&mut session);
     match &result {
-        Err(SessionError::Closed) | Err(SessionError::Io(_)) | Err(SessionError::AuthDenied) => {
+        Err(SessionError::Closed)
+        | Err(SessionError::Io(_))
+        | Err(SessionError::AuthDenied)
+        | Err(SessionError::Protocol(_)) => {
             // Drop broken session (kills helper if still alive)
             drop(session);
         }
@@ -103,7 +106,7 @@ pub fn close_session() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helper_protocol::{HelperCommand, HELLO_LINE};
+    use crate::helper_protocol::{split_helper_line, HelperCommand, HelperOutput, HELLO_LINE, LINE_PREFIX};
     use crate::privilege::session::SessionEvent;
     use crate::privilege::test_support::{
         start_direct_retry, write_fake_helper, PRIVILEGE_TEST_LOCK,
@@ -133,8 +136,10 @@ mod tests {
                 let mut pid = None;
                 let code = session.run_command(HelperCommand::CheckDnf, |ev| {
                     if let SessionEvent::Line(line) = ev {
-                        if let Some(val) = line.strip_prefix("pid=") {
-                            pid = Some(val.to_string());
+                        if let HelperOutput::Line(text) = split_helper_line(&line) {
+                            if let Some(val) = text.strip_prefix("pid=") {
+                                pid = Some(val.to_string());
+                            }
                         }
                     }
                 })?;
@@ -158,7 +163,7 @@ printf '%s\\n' '{HELLO_LINE}'\n\
 while IFS= read -r line; do\n\
   case \"$line\" in\n\
     'RUN '*)\n\
-      printf 'pid=%s\\n' \"$$\"\n\
+      printf '{LINE_PREFIX}pid=%s\\n' \"$$\"\n\
       printf '__END__ 0\\n'\n\
       ;;\n\
     QUIT)\n\
@@ -194,7 +199,7 @@ done\n"
             "#!/bin/sh\n\
 printf '%s\\n' '{HELLO_LINE}'\n\
 IFS= read -r _line\n\
-printf 'pid=%s\\n' \"$$\"\n\
+printf '{LINE_PREFIX}pid=%s\\n' \"$$\"\n\
 printf '__END__ 0\\n'\n\
 exit 0\n"
         );
@@ -233,11 +238,15 @@ printf '%s\\n' '{HELLO_LINE}'\n\
 while IFS= read -r line; do\n\
   case \"$line\" in\n\
     'RUN check-dnf')\n\
-      printf 'pid=%s\\n' \"$$\"\n\
+      printf '{LINE_PREFIX}pid=%s\\n' \"$$\"\n\
       printf '__END__ 0\\n'\n\
       ;;\n\
     'RUN apply-dnf')\n\
       exit 1\n\
+      ;;\n\
+    'RUN check-fwupd')\n\
+      printf 'unframed-corrupt-line\\n'\n\
+      printf '__END__ 0\\n'\n\
       ;;\n\
     QUIT)\n\
       printf '__BYE__\\n'\n\
@@ -281,6 +290,17 @@ done\n"
 
         let pid4 = run_check_pid(&script).expect("respawn after AuthDenied");
         assert_ne!(pid4, pid3);
+
+        // Case D: SessionError::Protocol (unframed helper line) evicts the session.
+        let err_proto = with_session_using(
+            || start_direct_retry(&script),
+            |s| s.run_command(HelperCommand::CheckFwupd, |_| {}),
+        );
+        assert!(matches!(err_proto, Err(SessionError::Protocol(_))));
+        assert!(!session_is_alive(), "Protocol must evict pooled session");
+
+        let pid5 = run_check_pid(&script).expect("respawn after Protocol");
+        assert_ne!(pid5, pid4);
     }
 
     #[test]
