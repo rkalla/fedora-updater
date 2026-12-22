@@ -27,10 +27,10 @@ use fedora_updater::model::{
     RetryAction, RunPass, SourceCategory, UpdateSource,
 };
 use fedora_updater::orchestrator::{
-    apply_skips_helper_auth_ui, cancel_background_work, check_requires_helper_auth,
+    apply_skips_helper_auth_ui_with_partial, cancel_background_work, check_requires_helper_auth,
     default_source_availability, default_source_availability_for_host, discover_cleanup,
     load_history_system, probe_source_availability_for_host, release_privileges,
-    run_apply_all_with_mode_and_config, run_check_with_config, run_cleanup,
+    run_apply_all_with_options, run_check_with_config, run_cleanup,
     run_systemctl_reboot, session_started_event, CleanupRunOutcome, SourceAvailability,
     WorkCancel, WorkerMsg,
 };
@@ -61,6 +61,7 @@ const WINDOW_UI: &str = include_str!(concat!(env!("OUT_DIR"), "/window.ui"));
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ApplyMenuKind {
     Standard,
+    StandardCliDnf,
     MixedWithOstree,
     OstreeOnly,
 }
@@ -190,6 +191,10 @@ fn build_apply_mode_menu(kind: ApplyMenuKind) -> gio::Menu {
             append_apply_mode_item(&section, "Update & Restart", "live-reboot");
             append_apply_mode_item(&section, "Prepare Offline Update", "offline");
             append_apply_mode_item(&section, "Download Only", "download-only");
+        }
+        ApplyMenuKind::StandardCliDnf => {
+            append_apply_mode_item(&section, "Update All", "live");
+            append_apply_mode_item(&section, "Update & Restart", "live-reboot");
         }
         ApplyMenuKind::MixedWithOstree => {
             append_apply_mode_item(&section, "Update All", "live");
@@ -1374,6 +1379,8 @@ fn update_ready_selection_chrome(w: &Widgets) {
         ApplyMenuKind::OstreeOnly
     } else if w.ready_has_ostree.get() && !w.ready_has_dnf.get() {
         ApplyMenuKind::MixedWithOstree
+    } else if w.ready_has_dnf.get() && !w.native_dnf_available.get() {
+        ApplyMenuKind::StandardCliDnf
     } else {
         ApplyMenuKind::Standard
     };
@@ -1384,7 +1391,7 @@ fn update_ready_selection_chrome(w: &Widgets) {
     }
 
     match target_kind {
-        ApplyMenuKind::OstreeOnly => {
+        ApplyMenuKind::OstreeOnly | ApplyMenuKind::StandardCliDnf => {
             if matches!(
                 w.apply_mode.get(),
                 ApplyMode::OfflineOnReboot | ApplyMode::DownloadOnly
@@ -1415,6 +1422,12 @@ fn update_ready_selection_chrome(w: &Widgets) {
     }
 
     if !w.ready_queue.is_selectable() {
+        if matches!(
+            w.apply_mode.get(),
+            ApplyMode::OfflineOnReboot | ApplyMode::DownloadOnly
+        ) {
+            sync_apply_mode_action_state(w, ApplyMode::Live, "live");
+        }
         w.ready_selection_bar.set_visible(false);
         w.ready_split_update.set_visible(false);
         w.ready_update.set_visible(true);
@@ -2070,12 +2083,16 @@ fn run_apply_transition(
     if dispatch(state, console, widgets, event, true).is_err() {
         return;
     }
-    let packages = state.borrow().packages().to_vec();
-    if apply_skips_helper_auth_ui(
+    let (packages, partial_sources) = {
+        let st = state.borrow();
+        (st.packages().to_vec(), st.partial_apply_sources.clone())
+    };
+    if apply_skips_helper_auth_ui_with_partial(
         &packages,
         mode,
         widgets.native_dnf_available.get(),
         widgets.native_fwupd_available.get(),
+        &partial_sources,
     ) && dispatch(
         state,
         console,
@@ -2088,7 +2105,7 @@ fn run_apply_transition(
         return;
     }
     let config = widgets.prefs.borrow().source_config();
-    run_apply_all_with_mode_and_config(tx, packages, mode, config);
+    run_apply_all_with_options(tx, packages, mode, config, partial_sources);
 }
 
 fn begin_apply(
@@ -6779,6 +6796,7 @@ mod tests {
         verify_ostree_ui_adaptation();
         verify_cleanup_and_custom_hooks_ui();
         verify_fail_closed_dispatch_and_operation_guards();
+        verify_apply_mode_menu_gating_for_cli_dnf();
     }
 
     fn collect_widget_labels(root: &gtk::Widget, out: &mut Vec<String>) {
@@ -7266,6 +7284,175 @@ mod tests {
         assert!(console.borrow().full_text().contains("keep me"));
         assert_eq!(tx.sender_count(), 1);
         assert!(rx.try_recv().is_err());
+
+        gtk::prelude::GtkWindowExt::destroy(&widgets.window);
+    }
+
+    fn verify_apply_mode_menu_gating_for_cli_dnf() {
+        use fedora_updater::model::{ApplyMode, Package, UpdateSource};
+        use fedora_updater::state::{AppState, Phase};
+        use gtk::prelude::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        fn split_menu_items(split: &libadwaita::SplitButton) -> Vec<(String, String)> {
+            let menu_model = split
+                .menu_model()
+                .expect("ready_split_update menu-model should be set");
+            let section = menu_model
+                .item_link(0, gtk::gio::MENU_LINK_SECTION)
+                .expect("ready_split_update menu-model should contain a section");
+            (0..section.n_items())
+                .map(|idx| {
+                    let label = section
+                        .item_attribute_value(idx, gtk::gio::MENU_ATTRIBUTE_LABEL, None)
+                        .and_then(|v| v.str().map(str::to_string))
+                        .unwrap_or_default();
+                    let target = section
+                        .item_attribute_value(idx, gtk::gio::MENU_ATTRIBUTE_TARGET, None)
+                        .and_then(|v| v.str().map(str::to_string))
+                        .unwrap_or_default();
+                    (label, target)
+                })
+                .collect()
+        }
+
+        let widgets = super::Widgets::for_test();
+        let console = Rc::new(RefCell::new(fedora_updater::console::ConsoleBuffer::new(32)));
+        let openssl = Package::new_dnf("openssl", "x86_64", "3.2.2-3.fc44", "updates");
+        let vim = Package::new_dnf("vim-enhanced", "x86_64", "9.1.0-1.fc44", "updates");
+        let state = Rc::new(RefCell::new(AppState {
+            phase: Phase::Ready {
+                packages: vec![openssl, vim],
+                soft_errors: vec![],
+            },
+            ..Default::default()
+        }));
+        super::wire_observatory_views(&widgets, &state, &console);
+        let apply_mode_action =
+            gtk::gio::prelude::ActionMapExt::lookup_action(&widgets.window, "apply-mode")
+                .expect("win.apply-mode action should be registered");
+
+        // 1) With native dnf5daemon available: full 4-item Standard menu.
+        widgets.native_dnf_available.set(true);
+        super::render(&state.borrow(), &console.borrow(), &widgets);
+        assert_eq!(
+            split_menu_items(&widgets.ready_split_update),
+            vec![
+                ("Update All".into(), "live".into()),
+                ("Update & Restart".into(), "live-reboot".into()),
+                ("Prepare Offline Update".into(), "offline".into()),
+                ("Download Only".into(), "download-only".into()),
+            ]
+        );
+
+        // 2) Select OfflineOnReboot while native is true, then flip native to false -> resets to Live + 2-item menu.
+        WidgetExt::activate_action(
+            &widgets.window,
+            "win.apply-mode",
+            Some(&"offline".to_variant()),
+        )
+        .unwrap();
+        assert_eq!(widgets.apply_mode.get(), ApplyMode::OfflineOnReboot);
+
+        widgets.native_dnf_available.set(false);
+        super::render(&state.borrow(), &console.borrow(), &widgets);
+        assert_eq!(widgets.apply_mode.get(), ApplyMode::Live);
+        assert_eq!(
+            apply_mode_action
+                .state()
+                .and_then(|v| v.str().map(str::to_string))
+                .as_deref(),
+            Some("live")
+        );
+        assert_eq!(
+            split_menu_items(&widgets.ready_split_update),
+            vec![
+                ("Update All".into(), "live".into()),
+                ("Update & Restart".into(), "live-reboot".into()),
+            ]
+        );
+
+        // 3) Select DownloadOnly while native is true, then flip native to false -> resets to Live + 2-item menu.
+        widgets.native_dnf_available.set(true);
+        super::render(&state.borrow(), &console.borrow(), &widgets);
+        WidgetExt::activate_action(
+            &widgets.window,
+            "win.apply-mode",
+            Some(&"download-only".to_variant()),
+        )
+        .unwrap();
+        assert_eq!(widgets.apply_mode.get(), ApplyMode::DownloadOnly);
+
+        widgets.native_dnf_available.set(false);
+        super::render(&state.borrow(), &console.borrow(), &widgets);
+        assert_eq!(widgets.apply_mode.get(), ApplyMode::Live);
+        assert_eq!(
+            apply_mode_action
+                .state()
+                .and_then(|v| v.str().map(str::to_string))
+                .as_deref(),
+            Some("live")
+        );
+        assert_eq!(
+            split_menu_items(&widgets.ready_split_update),
+            vec![
+                ("Update All".into(), "live".into()),
+                ("Update & Restart".into(), "live-reboot".into()),
+            ]
+        );
+
+        // 4) Directly activating offline/download-only while native DNF is unavailable clamps back to Live.
+        for bad in ["offline", "download-only"] {
+            WidgetExt::activate_action(&widgets.window, "win.apply-mode", Some(&bad.to_variant()))
+                .unwrap();
+            assert_eq!(widgets.apply_mode.get(), ApplyMode::Live);
+            assert_eq!(
+                apply_mode_action
+                    .state()
+                    .and_then(|v| v.str().map(str::to_string))
+                    .as_deref(),
+                Some("live")
+            );
+        }
+
+        // 5) Flipping native DNF back on restores the 4-item Standard menu.
+        widgets.native_dnf_available.set(true);
+        super::render(&state.borrow(), &console.borrow(), &widgets);
+        assert_eq!(
+            split_menu_items(&widgets.ready_split_update),
+            vec![
+                ("Update All".into(), "live".into()),
+                ("Update & Restart".into(), "live-reboot".into()),
+                ("Prepare Offline Update".into(), "offline".into()),
+                ("Download Only".into(), "download-only".into()),
+            ]
+        );
+
+        // 6) Non-selectable Firmware-only Ready resets stale DownloadOnly / OfflineOnReboot to Live.
+        let mut fw_pkg = Package::new_dnf("UEFI dbx", "", "20241101", "fwupd");
+        fw_pkg.source = UpdateSource::Firmware;
+        *state.borrow_mut() = AppState {
+            phase: Phase::Ready {
+                packages: vec![fw_pkg],
+                soft_errors: vec![],
+            },
+            ..Default::default()
+        };
+        widgets.native_fwupd_available.set(false);
+        for stale in [ApplyMode::DownloadOnly, ApplyMode::OfflineOnReboot] {
+            widgets.apply_mode.set(stale);
+            super::render(&state.borrow(), &console.borrow(), &widgets);
+            assert!(!widgets.ready_queue.is_selectable());
+            assert_eq!(widgets.apply_mode.get(), ApplyMode::Live);
+            assert_eq!(
+                apply_mode_action
+                    .state()
+                    .and_then(|v| v.str().map(str::to_string))
+                    .as_deref(),
+                Some("live")
+            );
+        }
 
         gtk::prelude::GtkWindowExt::destroy(&widgets.window);
     }

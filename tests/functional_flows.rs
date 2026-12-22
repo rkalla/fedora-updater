@@ -47,11 +47,11 @@ use fedora_updater::model::{
 use fedora_updater::orchestrator::{
     apply_skips_helper_auth_ui, can_skip_apply_auth_ui, can_skip_check_auth_ui,
     check_requires_helper_auth, execute_apply_all, execute_apply_all_with_mode,
-    execute_apply_all_with_mode_and_config, execute_check_all, execute_check_all_with_config,
-    format_run_banner,
-    execute_load_history, execute_systemctl_reboot, run_apply_all_with, run_check_all_with,
-    run_systemctl_reboot_with, session_started_event, SourceConfig, WorkCancel, WorkerMsg,
-    REBOOT_FAILED_TITLE, REBOOT_SPAWN_FAILED_TITLE,
+    execute_apply_all_with_mode_and_config, execute_apply_all_with_options, execute_check_all,
+    execute_check_all_with_config, execute_load_history, execute_systemctl_reboot,
+    format_run_banner, run_apply_all_with, run_check_all_with, run_systemctl_reboot_with,
+    session_started_event, SourceConfig, WorkCancel, WorkerMsg, REBOOT_FAILED_TITLE,
+    REBOOT_SPAWN_FAILED_TITLE,
 };
 use fedora_updater::presenter::{
     about_time_left, check_progress, checking_footnote, done_clean_summary_for_packages,
@@ -197,9 +197,18 @@ impl FlowHarness {
         let packages = self.state.packages().to_vec();
         self.console.clear();
         self.dispatch(Event::StartApply);
+        let partial_sources = self.state.partial_apply_sources.clone();
         let (tx, rx) = async_channel::unbounded();
         let cancel = WorkCancel::new();
-        execute_apply_all(&tx, packages, rt, &cancel);
+        execute_apply_all_with_options(
+            &tx,
+            packages,
+            ApplyMode::Live,
+            rt,
+            &cancel,
+            &SourceConfig::all_enabled(),
+            &partial_sources,
+        );
         drop(tx);
         self.drain(&rx);
     }
@@ -208,9 +217,18 @@ impl FlowHarness {
         self.console.clear();
         self.dispatch(Event::StartSelectiveApply { selected_ids, mode });
         let packages = self.state.packages().to_vec();
+        let partial_sources = self.state.partial_apply_sources.clone();
         let (tx, rx) = async_channel::unbounded();
         let cancel = WorkCancel::new();
-        execute_apply_all_with_mode(&tx, packages, mode, rt, &cancel);
+        execute_apply_all_with_options(
+            &tx,
+            packages,
+            mode,
+            rt,
+            &cancel,
+            &SourceConfig::all_enabled(),
+            &partial_sources,
+        );
         drop(tx);
         self.drain(&rx);
     }
@@ -5265,4 +5283,210 @@ fn activity_log_emits_version_banner_at_start_of_check_and_apply_runs() {
             "mode={mode:?}"
         );
     }
+}
+
+#[test]
+fn partial_dnf_and_non_live_modes_fail_closed_when_dnf5daemon_unavailable() {
+    use fedora_updater::run_log::SourceRunStatus;
+
+    let openssl = Package::new_dnf("openssl", "x86_64", "3.2.2-3.fc44", "updates");
+    let vim = Package::new_dnf("vim-enhanced", "x86_64", "9.1.0-1.fc44", "updates");
+    let fp = flatpak_check_from_fixture("flatpak/check_user_normal.json", None).packages;
+
+    // 1) Partial DNF only (1 of 2): Unavailable fails closed with zero helper/session calls.
+    let rt_partial = FakeRuntime::new();
+    rt_partial.set_dnf_dbus_available(false);
+    let mut h_partial = FlowHarness::ready(vec![openssl.clone(), vim.clone()]);
+    h_partial.run_apply_mode(&rt_partial, vec![openssl.id.clone()], ApplyMode::Live);
+
+    assert_eq!(rt_partial.ensure_session_calls(), 0);
+    assert!(rt_partial.helper_calls().is_empty());
+    let dnf_run = h_partial.run_logs[0]
+        .sources
+        .iter()
+        .find(|s| s.source == "dnf")
+        .expect("dnf run log entry");
+    assert_eq!(dnf_run.status, SourceRunStatus::Error);
+    assert!(!dnf_run.fallback);
+    assert!(matches!(
+        &h_partial.state.phase,
+        Phase::Failed { detail, .. }
+            if detail.contains("Selective DNF update") && detail.contains("dnf5daemon-server")
+    ));
+
+    // 2) Partial DNF + Flatpak: DNF fails closed, Flatpak still completes cleanly -> partial Done.
+    let rt_mixed = FakeRuntime::new();
+    rt_mixed.set_dnf_dbus_available(false);
+    rt_mixed.push_local_fixture(
+        "flatpak",
+        &["update", "--user", "-y", "--noninteractive"],
+        "flatpak/apply_progress_happy.txt",
+        0,
+    );
+    let mut mixed_pkgs = vec![openssl.clone(), vim.clone()];
+    mixed_pkgs.extend(fp.clone());
+    let mut sel_ids = vec![openssl.id.clone()];
+    sel_ids.extend(fp.iter().map(|p| p.id.clone()));
+    let mut h_mixed = FlowHarness::ready(mixed_pkgs);
+    h_mixed.run_apply_mode(&rt_mixed, sel_ids, ApplyMode::Live);
+
+    assert_eq!(rt_mixed.ensure_session_calls(), 0);
+    assert!(rt_mixed.helper_calls().is_empty());
+    match &h_mixed.state.phase {
+        Phase::Done {
+            failed,
+            failure_reasons,
+            ..
+        } => {
+            assert_eq!(*failed, 1);
+            assert!(failure_reasons
+                .iter()
+                .any(|r| r.contains("Selective DNF update") && r.contains("dnf5daemon-server")));
+        }
+        other => panic!("expected partial Phase::Done, got {other:?}"),
+    }
+
+    // 3) Full DNF with DownloadOnly and OfflineOnReboot: fail closed without CLI helper fallback.
+    for (mode, expected_snippet) in [
+        (ApplyMode::DownloadOnly, "DNF Download Only requires"),
+        (
+            ApplyMode::OfflineOnReboot,
+            "DNF offline update preparation requires",
+        ),
+    ] {
+        let rt_mode = FakeRuntime::new();
+        rt_mode.set_dnf_dbus_available(false);
+        let mut h_mode = FlowHarness::ready(vec![openssl.clone(), vim.clone()]);
+        h_mode.run_apply_mode(
+            &rt_mode,
+            vec![openssl.id.clone(), vim.id.clone()],
+            mode,
+        );
+
+        assert_eq!(rt_mode.ensure_session_calls(), 0, "mode={mode:?}");
+        assert!(rt_mode.helper_calls().is_empty(), "mode={mode:?}");
+        let dnf_run = h_mode.run_logs[0]
+            .sources
+            .iter()
+            .find(|s| s.source == "dnf")
+            .expect("dnf run log entry");
+        assert_eq!(dnf_run.status, SourceRunStatus::Error, "mode={mode:?}");
+        assert!(!dnf_run.fallback, "mode={mode:?}");
+        assert!(matches!(
+            &h_mode.state.phase,
+            Phase::Failed { detail, .. }
+                if detail.contains(expected_snippet) && detail.contains("dnf5daemon-server")
+        ));
+    }
+
+    // 4) Full DNF with ApplyMode::LiveAndReboot still falls back to HelperCommand::ApplyDnf cleanly.
+    let rt_live_reb = FakeRuntime::new();
+    rt_live_reb.set_dnf_dbus_available(false);
+    rt_live_reb.push_ensure_session(Ok(()));
+    rt_live_reb.push_helper_fixture(HelperCommand::ApplyDnf, "dnf/apply_happy_kernel.txt", 0);
+    let mut h_live_reb = FlowHarness::ready(vec![openssl.clone(), vim.clone()]);
+    h_live_reb.run_apply_mode(
+        &rt_live_reb,
+        vec![openssl.id.clone(), vim.id.clone()],
+        ApplyMode::LiveAndReboot,
+    );
+    assert_eq!(rt_live_reb.ensure_session_calls(), 1);
+    assert_eq!(rt_live_reb.helper_calls(), vec![HelperCommand::ApplyDnf]);
+    assert!(matches!(
+        &h_live_reb.state.phase,
+        Phase::Done { failed: 0, .. }
+    ));
+
+    // 5) StopApply(during_transaction: false) narrows Ready -> subsequent StartApply still fails closed.
+    let rt_stop = FakeRuntime::new();
+    rt_stop.set_dnf_dbus_available(false);
+    let mut h_stop = FlowHarness::ready(vec![openssl.clone(), vim.clone()]);
+    h_stop.dispatch(Event::StartSelectiveApply {
+        selected_ids: vec![openssl.id.clone()],
+        mode: ApplyMode::Live,
+    });
+    h_stop.dispatch(session_started_event(
+        session_started_purpose(&h_stop.state.phase).unwrap(),
+    ));
+    h_stop.dispatch(Event::StopApply {
+        during_transaction: false,
+    });
+    assert!(h_stop
+        .state
+        .partial_apply_sources
+        .contains(&UpdateSource::Dnf));
+    h_stop.run_apply(&rt_stop);
+    assert_eq!(rt_stop.ensure_session_calls(), 0);
+    assert!(rt_stop.helper_calls().is_empty());
+    assert!(matches!(
+        &h_stop.state.phase,
+        Phase::Failed { detail, .. } if detail.contains("Selective DNF update")
+    ));
+
+    // 6) CancelAuth and Fail(RetryApply) after partial DNF still fail closed on re-apply.
+    let rt_retry = FakeRuntime::new();
+    rt_retry.set_dnf_dbus_available(false);
+    let mut h_retry = FlowHarness::ready(vec![openssl.clone(), vim.clone()]);
+    h_retry.dispatch(Event::StartSelectiveApply {
+        selected_ids: vec![openssl.id.clone()],
+        mode: ApplyMode::Live,
+    });
+    h_retry.dispatch(Event::CancelAuth);
+    assert!(h_retry
+        .state
+        .partial_apply_sources
+        .contains(&UpdateSource::Dnf));
+    h_retry.dispatch(Event::StartApply);
+    h_retry.dispatch(Event::Fail {
+        title: "Auth cancelled".into(),
+        detail: "Denied".into(),
+        retry: RetryAction::RetryApply,
+    });
+    assert!(h_retry
+        .state
+        .partial_apply_sources
+        .contains(&UpdateSource::Dnf));
+    h_retry.run_apply(&rt_retry);
+    assert_eq!(rt_retry.ensure_session_calls(), 0);
+    assert!(rt_retry.helper_calls().is_empty());
+    assert!(matches!(
+        &h_retry.state.phase,
+        Phase::Failed { detail, .. } if detail.contains("Selective DNF update")
+    ));
+}
+
+#[test]
+fn partial_firmware_fails_closed_when_fwupd_dbus_unavailable() {
+    use fedora_updater::run_log::SourceRunStatus;
+
+    let fw_pkgs = fedora_updater::backend::fwupd::parse_get_updates(&read_fixture(
+        "fwupd/get_updates_multi_device.json",
+    ));
+    assert!(fw_pkgs.len() >= 2);
+    let chosen = fw_pkgs[0].clone();
+
+    let rt = FakeRuntime::new();
+    rt.set_fwupd_dbus_available(false);
+
+    let mut h = FlowHarness::ready(fw_pkgs);
+    h.run_apply_mode(&rt, vec![chosen.id], ApplyMode::Live);
+
+    assert_eq!(rt.ensure_session_calls(), 0);
+    assert!(
+        rt.helper_calls().is_empty(),
+        "partial firmware must invoke neither ApplyFwupd nor CheckFwupdReboot: {:?}",
+        rt.helper_calls()
+    );
+    let fw_run = h.run_logs[0]
+        .sources
+        .iter()
+        .find(|s| s.source == "fwupd")
+        .expect("fwupd run log entry");
+    assert_eq!(fw_run.status, SourceRunStatus::Error);
+    assert!(!fw_run.fallback);
+    assert!(matches!(
+        &h.state.phase,
+        Phase::Failed { detail, .. }
+            if detail.contains("Selective firmware update") && detail.contains("fwupd")
+    ));
 }

@@ -102,7 +102,7 @@ impl fmt::Display for SourceCategory {
 }
 
 /// Where an update item came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UpdateSource {
     Dnf,
     RpmOstree,

@@ -347,6 +347,7 @@ fn illegal_transitions() {
             assert_eq!(copy.release_upgrade, state.release_upgrade);
             assert_eq!(copy.release_age_days, state.release_age_days);
             assert_eq!(copy.retry_apply_packages, state.retry_apply_packages);
+            assert_eq!(copy.partial_apply_sources, state.partial_apply_sources);
             assert_eq!(copy.apply_mode, state.apply_mode);
             assert_eq!(copy.stopwatch.is_some(), state.stopwatch.is_some());
         }
@@ -2739,6 +2740,7 @@ fn start_check_rejected_in_flight_and_allowed_when_quiescent() {
         assert_eq!(after.release_upgrade, before.release_upgrade);
         assert_eq!(after.release_age_days, before.release_age_days);
         assert_eq!(after.retry_apply_packages, before.retry_apply_packages);
+        assert_eq!(after.partial_apply_sources, before.partial_apply_sources);
         assert_eq!(after.apply_mode, before.apply_mode);
         assert_eq!(after.stopwatch.is_some(), before.stopwatch.is_some());
     };
@@ -3008,4 +3010,92 @@ fn eligibility_predicates_match_reduce_across_all_phases() {
             }
         }
     }
+}
+
+#[test]
+fn partial_apply_sources_accumulate_across_stop_and_clear_on_cycle_reset() {
+    use std::collections::BTreeSet;
+
+    let d1 = dnf("openssl");
+    let d2 = dnf("vim-enhanced");
+    let mut f1 = dnf("System Firmware");
+    f1.source = UpdateSource::Firmware;
+    let mut f2 = dnf("UEFI dbx");
+    f2.source = UpdateSource::Firmware;
+
+    let mut s = ready_state(vec![d1.clone(), d2.clone(), f1.clone(), f2.clone()]);
+
+    // Narrow DNF (1 of 2), keep both Firmware (2 of 2).
+    reduce(
+        &mut s,
+        Event::StartSelectiveApply {
+            selected_ids: vec![d1.id.clone(), f1.id.clone(), f2.id.clone()],
+            mode: ApplyMode::Live,
+        },
+    )
+    .unwrap();
+    assert_eq!(s.partial_apply_sources, BTreeSet::from([UpdateSource::Dnf]));
+
+    reduce(
+        &mut s,
+        Event::SessionReady {
+            purpose: AuthPurpose::Apply,
+        },
+    )
+    .unwrap();
+    reduce(
+        &mut s,
+        Event::StopApply {
+            during_transaction: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(s.partial_apply_sources, BTreeSet::from([UpdateSource::Dnf]));
+
+    // Now narrow Firmware (1 of 2) while keeping the single remaining DNF item:
+    // both Dnf and Firmware must remain recorded as partial for the active check cycle.
+    reduce(
+        &mut s,
+        Event::StartSelectiveApply {
+            selected_ids: vec![d1.id.clone(), f1.id.clone()],
+            mode: ApplyMode::Live,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.partial_apply_sources,
+        BTreeSet::from([UpdateSource::Dnf, UpdateSource::Firmware])
+    );
+
+    // RetryApply preserves both; narrow via StartSelectiveApply from RetryApply with empty IDs preserves both.
+    reduce(
+        &mut s,
+        Event::Fail {
+            title: "Auth cancelled".into(),
+            detail: "Denied".into(),
+            retry: RetryAction::RetryApply,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.partial_apply_sources,
+        BTreeSet::from([UpdateSource::Dnf, UpdateSource::Firmware])
+    );
+    reduce(
+        &mut s,
+        Event::StartSelectiveApply {
+            selected_ids: vec![],
+            mode: ApplyMode::Live,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.partial_apply_sources,
+        BTreeSet::from([UpdateSource::Dnf, UpdateSource::Firmware])
+    );
+
+    // Reset via StartCheck clears both.
+    reduce(&mut s, Event::CancelAuth).unwrap();
+    reduce(&mut s, Event::StartCheck { then_apply: false }).unwrap();
+    assert!(s.partial_apply_sources.is_empty());
 }

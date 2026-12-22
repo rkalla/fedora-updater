@@ -2539,6 +2539,31 @@ fn run_mise_apply<R: OrchestratorRuntime>(
     }
 }
 
+/// Whether CLI `dnf update -y` fallback via `--helper` is allowed.
+///
+/// Only full-source live/live-and-reboot DNF applies may fall back to the static
+/// `/usr/bin/dnf update -y` helper command. Partial selections and non-live modes
+/// (`DownloadOnly`, `OfflineOnReboot`) must fail closed when `dnf5daemon-server`
+/// D-Bus is unavailable.
+pub fn dnf_cli_fallback_allowed(
+    mode: ApplyMode,
+    partial_sources: &BTreeSet<UpdateSource>,
+) -> bool {
+    !partial_sources.contains(&UpdateSource::Dnf)
+        && matches!(mode, ApplyMode::Live | ApplyMode::LiveAndReboot)
+}
+
+/// Whether CLI `fwupdmgr update -y ...` fallback via `--helper` is allowed.
+///
+/// Only non-`DownloadOnly`, non-partial firmware applies may fall back to the static
+/// `/usr/bin/fwupdmgr update -y ...` helper command.
+pub fn fwupd_cli_fallback_allowed(
+    mode: ApplyMode,
+    partial_sources: &BTreeSet<UpdateSource>,
+) -> bool {
+    mode != ApplyMode::DownloadOnly && !partial_sources.contains(&UpdateSource::Firmware)
+}
+
 /// Apply all pending sources sequentially (`ApplyMode::Live`). Reuses the
 /// shared helper session when still open (no second password).
 pub fn run_apply_all(tx: Sender<WorkerMsg>, packages: Vec<Package>) {
@@ -2557,6 +2582,18 @@ pub fn run_apply_all_with_mode_and_config(
     mode: ApplyMode,
     config: SourceConfig,
 ) {
+    run_apply_all_with_options(tx, packages, mode, config, BTreeSet::new());
+}
+
+/// Apply selected packages using the specified execution mode, [`SourceConfig`], and
+/// partial-source tracking set for fail-closed CLI fallback guards.
+pub fn run_apply_all_with_options(
+    tx: Sender<WorkerMsg>,
+    packages: Vec<Package>,
+    mode: ApplyMode,
+    config: SourceConfig,
+    partial_sources: BTreeSet<UpdateSource>,
+) {
     let gen = begin_background_work();
     thread::spawn(move || {
         execute_apply_all_inner(
@@ -2566,6 +2603,7 @@ pub fn run_apply_all_with_mode_and_config(
             &SystemRuntime,
             CancelCheck::GlobalGen(gen),
             &config,
+            &partial_sources,
         );
     });
 }
@@ -2588,6 +2626,7 @@ pub fn run_apply_all_with_runtime_mode<R: OrchestratorRuntime>(
 ) -> WorkCancel {
     let cancel = WorkCancel::new();
     let worker_cancel = cancel.clone();
+    let partial_sources = BTreeSet::new();
     thread::spawn(move || {
         execute_apply_all_inner(
             &tx,
@@ -2596,6 +2635,7 @@ pub fn run_apply_all_with_runtime_mode<R: OrchestratorRuntime>(
             &runtime,
             CancelCheck::Token(worker_cancel),
             &SourceConfig::all_enabled(),
+            &partial_sources,
         );
     });
     cancel
@@ -2638,6 +2678,20 @@ pub fn execute_apply_all_with_mode_and_config<R: OrchestratorRuntime>(
     cancel: &WorkCancel,
     config: &SourceConfig,
 ) {
+    execute_apply_all_with_options(tx, packages, mode, runtime, cancel, config, &BTreeSet::new());
+}
+
+/// Synchronously run the apply pipeline with explicit mode, source config, and
+/// partial-source tracking set for fail-closed CLI fallback guards.
+pub fn execute_apply_all_with_options<R: OrchestratorRuntime>(
+    tx: &Sender<WorkerMsg>,
+    packages: Vec<Package>,
+    mode: ApplyMode,
+    runtime: &R,
+    cancel: &WorkCancel,
+    config: &SourceConfig,
+    partial_sources: &BTreeSet<UpdateSource>,
+) {
     execute_apply_all_inner(
         tx,
         packages,
@@ -2645,6 +2699,7 @@ pub fn execute_apply_all_with_mode_and_config<R: OrchestratorRuntime>(
         runtime,
         CancelCheck::Token(cancel.clone()),
         config,
+        partial_sources,
     );
 }
 
@@ -2671,6 +2726,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     runtime: &R,
     cancel: CancelCheck,
     config: &SourceConfig,
+    partial_sources: &BTreeSet<UpdateSource>,
 ) {
     let run_started = Instant::now();
     let ch = WorkChannel { tx, cancel };
@@ -2689,11 +2745,13 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     }
 
     // Native dnf5daemon / fwupd D-Bus handles its own polkit, and Flatpak runs as the user.
-    // Only allocate our helper session up front when CLI DNF or CLI fwupd fallback is needed.
-    let needs_dnf_helper = sources.contains(&UpdateSource::Dnf) && !runtime.dnf_dbus_available();
-    let needs_fw_helper = mode != ApplyMode::DownloadOnly
-        && sources.contains(&UpdateSource::Firmware)
-        && !runtime.fwupd_dbus_available();
+    // Only allocate our helper session up front when CLI DNF or CLI fwupd fallback is permitted.
+    let needs_dnf_helper = sources.contains(&UpdateSource::Dnf)
+        && !runtime.dnf_dbus_available()
+        && dnf_cli_fallback_allowed(mode, partial_sources);
+    let needs_fw_helper = sources.contains(&UpdateSource::Firmware)
+        && !runtime.fwupd_dbus_available()
+        && fwupd_cli_fallback_allowed(mode, partial_sources);
     let needs_session = needs_dnf_helper || needs_fw_helper;
     let mut session_ensured = false;
 
@@ -2717,6 +2775,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     ch.line("orchestrator", format_run_banner(op_label));
 
     let mut overall_reboot = false;
+    let mut fw_apply_executed = false;
     let mut source_runs: Vec<SourceRunSummary> = Vec::new();
 
     for source in &sources {
@@ -2803,29 +2862,55 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                         (1, native_log, false, None)
                     }
                     NativeOutcome::Unavailable(reason) => {
-                        backend_used = "dnf-cli";
-                        fallback_used = true;
-                        eprintln!("[fedora-updater] dnf5daemon apply unavailable ({reason}); falling back to dnf CLI helper");
-                        let ready = if session_ensured {
-                            Ok(())
+                        if !dnf_cli_fallback_allowed(mode, partial_sources) {
+                            let detail = if reason.trim().is_empty() {
+                                "service unavailable"
+                            } else {
+                                reason.trim()
+                            };
+                            let msg = match mode {
+                                ApplyMode::DownloadOnly => format!(
+                                    "DNF Download Only requires dnf5daemon-server D-Bus service ({detail}); refusing to fall back to live 'dnf update -y'."
+                                ),
+                                ApplyMode::OfflineOnReboot => format!(
+                                    "DNF offline update preparation requires dnf5daemon-server D-Bus service ({detail}); refusing to fall back to live 'dnf update -y'."
+                                ),
+                                ApplyMode::Live | ApplyMode::LiveAndReboot => format!(
+                                    "Selective DNF update requires dnf5daemon-server D-Bus service ({detail}); refusing to fall back to full 'dnf update -y'."
+                                ),
+                            };
+                            log_native_apply_error(&ch, tag, &mut native_log, &msg);
+                            (-1, native_log, false, Some(msg))
                         } else {
-                            match runtime.ensure_session() {
-                                Ok(()) => {
-                                    session_ensured = true;
-                                    Ok(())
+                            backend_used = "dnf-cli";
+                            fallback_used = true;
+                            eprintln!("[fedora-updater] dnf5daemon apply unavailable ({reason}); falling back to dnf CLI helper");
+                            let ready = if session_ensured {
+                                Ok(())
+                            } else {
+                                match runtime.ensure_session() {
+                                    Ok(()) => {
+                                        session_ensured = true;
+                                        Ok(())
+                                    }
+                                    Err(e) => Err(e),
                                 }
-                                Err(e) => Err(e),
-                            }
-                        };
-                        match ready {
-                            Ok(()) => {
-                                let (c, l) =
-                                    run_helper_apply(&ch, runtime, HelperCommand::ApplyDnf, tag, source);
-                                (c, l, false, None)
-                            }
-                            Err(e) => {
-                                ch.line(tag, format!("error: {e}"));
-                                (-1, e.to_string(), false, None)
+                            };
+                            match ready {
+                                Ok(()) => {
+                                    let (c, l) = run_helper_apply(
+                                        &ch,
+                                        runtime,
+                                        HelperCommand::ApplyDnf,
+                                        tag,
+                                        source,
+                                    );
+                                    (c, l, false, None)
+                                }
+                                Err(e) => {
+                                    ch.line(tag, format!("error: {e}"));
+                                    (-1, e.to_string(), false, None)
+                                }
                             }
                         }
                     }
@@ -3129,40 +3214,58 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                         &mut |hint| emit_progress_hint(&ch, source, hint),
                     );
                     match outcome {
-                        NativeOutcome::Handled(Ok(res)) => (0, native_log, res.needs_reboot, None),
+                        NativeOutcome::Handled(Ok(res)) => {
+                            fw_apply_executed = true;
+                            (0, native_log, res.needs_reboot, None)
+                        }
                         NativeOutcome::Handled(Err(reason)) => {
+                            fw_apply_executed = true;
                             log_native_apply_error(&ch, tag, &mut native_log, &reason);
                             (1, native_log, false, None)
                         }
                         NativeOutcome::Unavailable(reason) => {
-                            backend_used = "fwupd-cli";
-                            fallback_used = true;
-                            eprintln!("[fedora-updater] fwupd D-Bus apply unavailable ({reason}); falling back to fwupdmgr CLI helper");
-                            let ready = if session_ensured {
-                                Ok(())
+                            if !fwupd_cli_fallback_allowed(mode, partial_sources) {
+                                let detail = if reason.trim().is_empty() {
+                                    "service unavailable"
+                                } else {
+                                    reason.trim()
+                                };
+                                let msg = format!(
+                                    "Selective firmware update requires fwupd D-Bus service ({detail}); refusing to fall back to full 'fwupdmgr update'."
+                                );
+                                log_native_apply_error(&ch, tag, &mut native_log, &msg);
+                                (-1, native_log, false, Some(msg))
                             } else {
-                                match runtime.ensure_session() {
-                                    Ok(()) => {
-                                        session_ensured = true;
-                                        Ok(())
+                                fw_apply_executed = true;
+                                backend_used = "fwupd-cli";
+                                fallback_used = true;
+                                eprintln!("[fedora-updater] fwupd D-Bus apply unavailable ({reason}); falling back to fwupdmgr CLI helper");
+                                let ready = if session_ensured {
+                                    Ok(())
+                                } else {
+                                    match runtime.ensure_session() {
+                                        Ok(()) => {
+                                            session_ensured = true;
+                                            Ok(())
+                                        }
+                                        Err(e) => Err(e),
                                     }
-                                    Err(e) => Err(e),
-                                }
-                            };
-                            match ready {
-                                Ok(()) => {
-                                    let (c, l) = run_helper_apply(
-                                        &ch,
-                                        runtime,
-                                        HelperCommand::ApplyFwupd,
-                                        tag,
-                                        source,
-                                    );
-                                    (c, l, false, None)
-                                }
-                                Err(e) => {
-                                    ch.line(tag, format!("error: {e}"));
-                                    (-1, e.to_string(), false, None)
+                                };
+                                match ready {
+                                    Ok(()) => {
+                                        let (c, l) = run_helper_apply(
+                                            &ch,
+                                            runtime,
+                                            HelperCommand::ApplyFwupd,
+                                            tag,
+                                            source,
+                                        );
+                                        (c, l, false, None)
+                                    }
+                                    Err(e) => {
+                                        ch.line(tag, format!("error: {e}"));
+                                        (-1, e.to_string(), false, None)
+                                    }
                                 }
                             }
                         }
@@ -3240,7 +3343,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         return;
     }
 
-    if mode != ApplyMode::DownloadOnly && sources.contains(&UpdateSource::Firmware) {
+    if mode != ApplyMode::DownloadOnly
+        && fw_apply_executed
+        && sources.contains(&UpdateSource::Firmware)
+    {
         match runtime.check_fwupd_reboot_dbus() {
             NativeOutcome::Handled(Ok(true)) => {
                 overall_reboot = true;
@@ -3250,7 +3356,9 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                 ch.line("fwupd", format!("Reboot status check skipped: {e}"));
             }
             NativeOutcome::Unavailable(_) => {
-                let ensure_ok = session_ensured || runtime.ensure_session().is_ok();
+                let allow_helper =
+                    session_ensured || fwupd_cli_fallback_allowed(mode, partial_sources);
+                let ensure_ok = allow_helper && (session_ensured || runtime.ensure_session().is_ok());
                 if ensure_ok {
                     ch.line("fwupd", "Checking whether a reboot is needed…".into());
                     let mut log = String::new();
@@ -4203,12 +4311,32 @@ pub fn apply_skips_helper_auth_ui(
     native_dnf: bool,
     native_fwupd: bool,
 ) -> bool {
+    apply_skips_helper_auth_ui_with_partial(
+        packages,
+        mode,
+        native_dnf,
+        native_fwupd,
+        &BTreeSet::new(),
+    )
+}
+
+/// Whether Apply can skip our `--helper` auth prompt screen for this batch,
+/// respecting fail-closed selective/non-live CLI fallback guards.
+pub fn apply_skips_helper_auth_ui_with_partial(
+    packages: &[Package],
+    mode: ApplyMode,
+    native_dnf: bool,
+    native_fwupd: bool,
+    partial_sources: &BTreeSet<UpdateSource>,
+) -> bool {
     if session_is_alive() {
         return true;
     }
-    let needs_dnf_helper = !native_dnf && packages.iter().any(|p| p.source == UpdateSource::Dnf);
-    let needs_fw_helper = mode != ApplyMode::DownloadOnly
-        && !native_fwupd
+    let needs_dnf_helper = !native_dnf
+        && dnf_cli_fallback_allowed(mode, partial_sources)
+        && packages.iter().any(|p| p.source == UpdateSource::Dnf);
+    let needs_fw_helper = !native_fwupd
+        && fwupd_cli_fallback_allowed(mode, partial_sources)
         && packages.iter().any(|p| p.source == UpdateSource::Firmware);
     !(needs_dnf_helper || needs_fw_helper)
 }
@@ -4825,6 +4953,107 @@ mod tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn cli_fallback_guards_and_helper_auth_ui_fail_closed() {
+        let dnf_pkg = Package::new_dnf("openssl", "x86_64", "3.2", "updates");
+        let mut fw_pkg = Package::new_dnf("UEFI dbx", "", "20241101", "fwupd");
+        fw_pkg.source = UpdateSource::Firmware;
+        let empty = BTreeSet::new();
+        let partial_dnf = BTreeSet::from([UpdateSource::Dnf]);
+        let partial_fw = BTreeSet::from([UpdateSource::Firmware]);
+
+        // Pure DNF fallback rules.
+        assert!(dnf_cli_fallback_allowed(ApplyMode::Live, &empty));
+        assert!(dnf_cli_fallback_allowed(ApplyMode::LiveAndReboot, &empty));
+        assert!(!dnf_cli_fallback_allowed(ApplyMode::DownloadOnly, &empty));
+        assert!(!dnf_cli_fallback_allowed(
+            ApplyMode::OfflineOnReboot,
+            &empty
+        ));
+        for mode in [
+            ApplyMode::Live,
+            ApplyMode::LiveAndReboot,
+            ApplyMode::OfflineOnReboot,
+            ApplyMode::DownloadOnly,
+        ] {
+            assert!(!dnf_cli_fallback_allowed(mode, &partial_dnf));
+            assert!(
+                dnf_cli_fallback_allowed(mode, &partial_fw)
+                    == matches!(mode, ApplyMode::Live | ApplyMode::LiveAndReboot)
+            );
+        }
+
+        // Pure Firmware fallback rules.
+        assert!(fwupd_cli_fallback_allowed(ApplyMode::Live, &empty));
+        assert!(fwupd_cli_fallback_allowed(ApplyMode::LiveAndReboot, &empty));
+        assert!(fwupd_cli_fallback_allowed(
+            ApplyMode::OfflineOnReboot,
+            &empty
+        ));
+        assert!(!fwupd_cli_fallback_allowed(ApplyMode::DownloadOnly, &empty));
+        for mode in [
+            ApplyMode::Live,
+            ApplyMode::LiveAndReboot,
+            ApplyMode::OfflineOnReboot,
+            ApplyMode::DownloadOnly,
+        ] {
+            assert!(!fwupd_cli_fallback_allowed(mode, &partial_fw));
+            assert!(fwupd_cli_fallback_allowed(mode, &partial_dnf) == (mode != ApplyMode::DownloadOnly));
+        }
+
+        // Helper auth UI must be skipped whenever CLI fallback is disallowed.
+        assert!(apply_skips_helper_auth_ui(
+            std::slice::from_ref(&dnf_pkg),
+            ApplyMode::DownloadOnly,
+            false,
+            false
+        ));
+        assert!(apply_skips_helper_auth_ui(
+            std::slice::from_ref(&dnf_pkg),
+            ApplyMode::OfflineOnReboot,
+            false,
+            false
+        ));
+        assert!(apply_skips_helper_auth_ui_with_partial(
+            std::slice::from_ref(&dnf_pkg),
+            ApplyMode::Live,
+            false,
+            false,
+            &partial_dnf
+        ));
+        assert!(apply_skips_helper_auth_ui_with_partial(
+            std::slice::from_ref(&fw_pkg),
+            ApplyMode::Live,
+            false,
+            false,
+            &partial_fw
+        ));
+        assert!(
+            !apply_skips_helper_auth_ui(
+                std::slice::from_ref(&dnf_pkg),
+                ApplyMode::Live,
+                false,
+                false
+            ) || crate::privilege::session_is_alive()
+        );
+        assert!(
+            !apply_skips_helper_auth_ui(
+                std::slice::from_ref(&dnf_pkg),
+                ApplyMode::LiveAndReboot,
+                false,
+                false
+            ) || crate::privilege::session_is_alive()
+        );
+        assert!(
+            !apply_skips_helper_auth_ui(
+                std::slice::from_ref(&fw_pkg),
+                ApplyMode::Live,
+                false,
+                false
+            ) || crate::privilege::session_is_alive()
+        );
     }
 
     #[test]

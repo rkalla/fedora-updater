@@ -3,6 +3,7 @@
 //! All transitions are pure functions of `(&mut AppState, Event) → Result<(), TransitionError>`.
 //! Side effects (spawning processes) live outside this module.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use crate::model::{
@@ -141,6 +142,9 @@ pub struct AppState {
     pub release_age_days: Option<u32>,
     /// Preserved Ready packages when Apply authentication fails so Retry Update can resume.
     pub retry_apply_packages: Vec<Package>,
+    /// Sources narrowed by a selective apply during the active check cycle.
+    /// Prevents CLI `--helper` fallbacks from broadening a partial selection back to "update all".
+    pub partial_apply_sources: BTreeSet<UpdateSource>,
     /// Execution mode selected for the active or next apply transaction.
     pub apply_mode: ApplyMode,
 }
@@ -155,6 +159,7 @@ impl Default for AppState {
             release_upgrade: None,
             release_age_days: None,
             retry_apply_packages: Vec::new(),
+            partial_apply_sources: BTreeSet::new(),
             apply_mode: ApplyMode::Live,
         }
     }
@@ -360,6 +365,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
             state.apply_when_ready = then_apply;
             state.updates_listed_at = None;
             state.retry_apply_packages.clear();
+            state.partial_apply_sources.clear();
             state.stopwatch = Some(Stopwatch::start());
             state.phase = Phase::Authenticating {
                 purpose: AuthPurpose::Check,
@@ -403,6 +409,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                     if chosen.is_empty() {
                         return Err(invalid(state, "StartSelectiveApply"));
                     }
+                    record_partial_sources(&mut state.partial_apply_sources, packages, &chosen);
                     state.retry_apply_packages.clear();
                     chosen
                 }
@@ -422,6 +429,11 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                         if chosen.is_empty() {
                             return Err(invalid(state, "StartSelectiveApply"));
                         }
+                        record_partial_sources(
+                            &mut state.partial_apply_sources,
+                            &state.retry_apply_packages,
+                            &chosen,
+                        );
                         state.retry_apply_packages.clear();
                         chosen
                     }
@@ -494,6 +506,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
             if !matches!(&state.phase, Phase::Checking { .. }) {
                 return Err(invalid(state, "CheckComplete"));
             }
+            state.partial_apply_sources.clear();
             if packages.is_empty() {
                 state.apply_when_ready = false;
                 state.updates_listed_at = None;
@@ -643,6 +656,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                 return Err(invalid(state, "ApplyComplete"));
             };
             state.retry_apply_packages.clear();
+            state.partial_apply_sources.clear();
             let mut packages = std::mem::take(&mut running.packages);
             let nr = running.needs_reboot;
             let failed_sources = std::mem::take(&mut running.failed_sources);
@@ -723,6 +737,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                     _ => Vec::new(),
                 }
             } else {
+                state.partial_apply_sources.clear();
                 Vec::new()
             };
             state.retry_apply_packages = preserved;
@@ -736,6 +751,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
         }
         Event::ResetToIdle => {
             state.retry_apply_packages.clear();
+            state.partial_apply_sources.clear();
             let screen = match &state.phase {
                 Phase::Done {
                     failed,
@@ -795,6 +811,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
             state.apply_when_ready = false;
             state.retry_apply_packages.clear();
             if during_transaction {
+                state.partial_apply_sources.clear();
                 state.phase = Phase::Failed {
                     title: "Update stopped during install".into(),
                     detail: "Stopping dnf while it is applying packages can leave the rpm database half-applied. Check `dnf history` before running Update All again.".into(),
@@ -834,6 +851,7 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                     soft_errors: Vec::new(),
                 };
             } else {
+                state.partial_apply_sources.clear();
                 state.phase = Phase::Idle(match last_checked {
                     Some(checked_at) => IdleScreen::Current {
                         checked_at,
@@ -843,6 +861,23 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                 });
             }
             Ok(())
+        }
+    }
+}
+
+fn record_partial_sources(
+    partial_sources: &mut BTreeSet<UpdateSource>,
+    available: &[Package],
+    chosen: &[Package],
+) {
+    for &source in UpdateSource::ALL {
+        let available_count = available.iter().filter(|p| p.source == source).count();
+        if available_count == 0 {
+            continue;
+        }
+        let chosen_count = chosen.iter().filter(|p| p.source == source).count();
+        if chosen_count < available_count {
+            partial_sources.insert(source);
         }
     }
 }
@@ -1083,5 +1118,211 @@ mod tests {
             }
             other => panic!("unexpected phase: {other:?}"),
         }
+        assert!(state.partial_apply_sources.contains(&UpdateSource::Dnf));
+    }
+
+    #[test]
+    fn partial_apply_sources_track_preserve_and_clear() {
+        let dnf_a = Package::new_dnf("openssl", "x86_64", "3.2.2-3", "updates");
+        let dnf_b = Package::new_dnf("vim-enhanced", "x86_64", "9.1.0-1", "updates");
+        let mut fw_a = Package::new_dnf("System Firmware", "", "1.2.3", "fwupd");
+        fw_a.source = UpdateSource::Firmware;
+        let mut fw_b = Package::new_dnf("UEFI dbx", "", "20241101", "fwupd");
+        fw_b.source = UpdateSource::Firmware;
+
+        // 1) Selecting 1 of 2 DNF records only Dnf.
+        let mut state = AppState {
+            phase: Phase::Ready {
+                packages: vec![dnf_a.clone(), dnf_b.clone()],
+                soft_errors: vec![],
+            },
+            ..Default::default()
+        };
+        assert!(reduce(
+            &mut state,
+            Event::StartSelectiveApply {
+                selected_ids: vec![],
+                mode: ApplyMode::Live,
+            }
+        )
+        .is_err());
+        assert!(state.partial_apply_sources.is_empty());
+
+        reduce(
+            &mut state,
+            Event::StartSelectiveApply {
+                selected_ids: vec![dnf_a.id.clone()],
+                mode: ApplyMode::Live,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            state.partial_apply_sources,
+            BTreeSet::from([UpdateSource::Dnf])
+        );
+
+        // 2) CancelAuth for Apply preserves partial_apply_sources when returning to Ready.
+        reduce(&mut state, Event::CancelAuth).unwrap();
+        assert!(matches!(state.phase, Phase::Ready { .. }));
+        assert_eq!(
+            state.partial_apply_sources,
+            BTreeSet::from([UpdateSource::Dnf])
+        );
+
+        // 3) StartApply preserves partial_apply_sources, and Fail(RetryApply) preserves it too.
+        reduce(&mut state, Event::StartApply).unwrap();
+        assert_eq!(
+            state.partial_apply_sources,
+            BTreeSet::from([UpdateSource::Dnf])
+        );
+        reduce(
+            &mut state,
+            Event::Fail {
+                title: "Auth cancelled".into(),
+                detail: "Denied".into(),
+                retry: RetryAction::RetryApply,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            state.partial_apply_sources,
+            BTreeSet::from([UpdateSource::Dnf])
+        );
+
+        // 4) StopApply { during_transaction: false } preserves; during_transaction: true clears.
+        reduce(&mut state, Event::StartApply).unwrap();
+        reduce(
+            &mut state,
+            Event::SessionReady {
+                purpose: AuthPurpose::Apply,
+            },
+        )
+        .unwrap();
+        reduce(
+            &mut state,
+            Event::StopApply {
+                during_transaction: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            state.partial_apply_sources,
+            BTreeSet::from([UpdateSource::Dnf])
+        );
+
+        reduce(&mut state, Event::StartApply).unwrap();
+        reduce(
+            &mut state,
+            Event::SessionReady {
+                purpose: AuthPurpose::Apply,
+            },
+        )
+        .unwrap();
+        reduce(
+            &mut state,
+            Event::StopApply {
+                during_transaction: true,
+            },
+        )
+        .unwrap();
+        assert!(state.partial_apply_sources.is_empty());
+
+        // 5) Selecting 2 of 2 DNF + 1 of 2 Firmware records only Firmware.
+        let mut mixed = AppState {
+            phase: Phase::Ready {
+                packages: vec![dnf_a.clone(), dnf_b.clone(), fw_a.clone(), fw_b.clone()],
+                soft_errors: vec![],
+            },
+            ..Default::default()
+        };
+        reduce(
+            &mut mixed,
+            Event::StartSelectiveApply {
+                selected_ids: vec![dnf_a.id.clone(), dnf_b.id.clone(), fw_a.id.clone()],
+                mode: ApplyMode::Live,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            mixed.partial_apply_sources,
+            BTreeSet::from([UpdateSource::Firmware])
+        );
+
+        // 6) Clear events: ApplyComplete, ResetToIdle, StartCheck, CheckComplete, Fail(CheckAgain), CancelAuth(Check).
+        let mut complete_state = mixed.clone();
+        reduce(
+            &mut complete_state,
+            Event::SessionReady {
+                purpose: AuthPurpose::Apply,
+            },
+        )
+        .unwrap();
+        reduce(
+            &mut complete_state,
+            Event::ApplyComplete {
+                needs_reboot: false,
+            },
+        )
+        .unwrap();
+        assert!(complete_state.partial_apply_sources.is_empty());
+
+        let mut fail_check = mixed.clone();
+        reduce(
+            &mut fail_check,
+            Event::Fail {
+                title: "Err".into(),
+                detail: "Boom".into(),
+                retry: RetryAction::CheckAgain,
+            },
+        )
+        .unwrap();
+        assert!(fail_check.partial_apply_sources.is_empty());
+
+        let mut reset_state = mixed.clone();
+        reduce(&mut reset_state, Event::ResetToIdle).unwrap();
+        assert!(reset_state.partial_apply_sources.is_empty());
+
+        let mut start_check_state = AppState {
+            phase: Phase::Ready {
+                packages: vec![dnf_a.clone()],
+                soft_errors: vec![],
+            },
+            partial_apply_sources: BTreeSet::from([UpdateSource::Dnf]),
+            ..Default::default()
+        };
+        reduce(&mut start_check_state, Event::StartCheck { then_apply: false }).unwrap();
+        assert!(start_check_state.partial_apply_sources.is_empty());
+
+        let mut check_complete_state = AppState {
+            phase: Phase::Checking {
+                packages_so_far: vec![],
+                soft_errors: vec![],
+                checked_sources: vec![],
+            },
+            partial_apply_sources: BTreeSet::from([UpdateSource::Dnf]),
+            ..Default::default()
+        };
+        reduce(
+            &mut check_complete_state,
+            Event::CheckComplete {
+                packages: vec![dnf_a],
+                soft_errors: vec![],
+                listed_at: SystemTime::UNIX_EPOCH,
+            },
+        )
+        .unwrap();
+        assert!(check_complete_state.partial_apply_sources.is_empty());
+
+        let mut cancel_check_state = AppState {
+            phase: Phase::Authenticating {
+                purpose: AuthPurpose::Check,
+                packages: vec![],
+                last_checked: None,
+            },
+            partial_apply_sources: BTreeSet::from([UpdateSource::Firmware]),
+            ..Default::default()
+        };
+        reduce(&mut cancel_check_state, Event::CancelAuth).unwrap();
+        assert!(cancel_check_state.partial_apply_sources.is_empty());
     }
 }

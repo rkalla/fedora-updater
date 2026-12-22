@@ -99,6 +99,7 @@ pub fn config_for(phase: &str) -> PreviewConfig {
         release_upgrade: None,
         release_age_days: None,
         retry_apply_packages: Vec::new(),
+        partial_apply_sources: std::collections::BTreeSet::new(),
         apply_mode: ApplyMode::Live,
     };
     let mut sidebar_open = true;
