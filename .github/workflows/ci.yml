@@ -59,3 +59,12 @@ jobs:
 
       - name: Build single multi-call release binary
         run: ./build
+
+      - name: Verify runtime dlopen boundary and live libflatpak.so.0 ABI
+        run: |
+          if readelf -d ./bin/fedora-updater | grep -q 'libflatpak'; then
+            echo "error: ./bin/fedora-updater must load libflatpak.so.0 via dlopen, not DT_NEEDED" >&2
+            exit 1
+          fi
+          dnf install -y flatpak-libs
+          cargo test --lib backend::flatpak::tests::live_libflatpak_symbols_and_installed_refs_probe -- --ignored --exact

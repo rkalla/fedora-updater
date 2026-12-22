@@ -5,6 +5,7 @@
 //! (no extra password prompts until the app closes).
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -26,6 +27,7 @@ static LOCAL_CMD_PID: AtomicU32 = AtomicU32::new(0);
 
 /// Flag that selects helper mode on the multi-call binary.
 pub const HELPER_FLAG: &str = "--helper";
+const SYSTEM_HELPER_PATH: &str = "/usr/bin/fedora-updater";
 
 #[derive(Debug, Clone)]
 pub enum SessionError {
@@ -62,29 +64,44 @@ pub enum SessionEvent {
 /// Path of the multi-call binary used for helper mode.
 ///
 /// Order:
-/// 1. `FEDORA_UPDATER_HELPER` — explicit override (path to the same multi-call binary)
-/// 2. `current_exe()` — normal case (GUI pkexec's itself with `--helper`)
-/// 3. `/usr/bin/fedora-updater` — system install
+/// 1. `FEDORA_UPDATER_HELPER` — explicit non-empty dev/test override
+/// 2. `/usr/bin/fedora-updater` — verified root-owned, non-group/world-writable
+///    system install (binds `pkexec` to `dev.fedora.Updater.policy`)
+/// 3. `current_exe()` — portable standalone fallback when no system install exists
+/// 4. `"fedora-updater"` — last-resort PATH fallback
 pub fn helper_path() -> PathBuf {
-    let override_path = std::env::var_os("FEDORA_UPDATER_HELPER").map(PathBuf::from);
+    let override_path = std::env::var_os("FEDORA_UPDATER_HELPER")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let trusted_usr_bin = is_trusted_root_binary(Path::new(SYSTEM_HELPER_PATH));
     let current_exe = std::env::current_exe().ok().filter(|p| p.exists());
-    let usr_exists = Path::new("/usr/bin/fedora-updater").exists();
-    helper_path_with(override_path, current_exe, usr_exists)
+    helper_path_with(override_path, current_exe, trusted_usr_bin)
+}
+
+fn is_trusted_root_binary(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    metadata_is_trusted_root_binary(meta.is_file(), meta.uid(), meta.mode())
+}
+
+fn metadata_is_trusted_root_binary(is_file: bool, uid: u32, mode: u32) -> bool {
+    is_file && uid == 0 && (mode & 0o111) != 0 && (mode & 0o022) == 0
 }
 
 fn helper_path_with(
     override_path: Option<PathBuf>,
     current_exe: Option<PathBuf>,
-    usr_exists: bool,
+    trusted_usr_bin: bool,
 ) -> PathBuf {
     if let Some(p) = override_path {
         return p;
     }
+    if trusted_usr_bin {
+        return PathBuf::from(SYSTEM_HELPER_PATH);
+    }
     if let Some(exe) = current_exe {
         return exe;
-    }
-    if usr_exists {
-        return PathBuf::from("/usr/bin/fedora-updater");
     }
     PathBuf::from("fedora-updater")
 }
@@ -503,10 +520,12 @@ mod tests {
     use crate::privilege::test_support::{
         start_direct_retry, write_fake_helper, PRIVILEGE_TEST_LOCK,
     };
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     #[test]
     fn helper_path_respects_env() {
+        // Explicit override always wins.
         assert_eq!(
             helper_path_with(
                 Some(PathBuf::from("/tmp/fake-updater-xyz")),
@@ -515,18 +534,67 @@ mod tests {
             ),
             PathBuf::from("/tmp/fake-updater-xyz")
         );
+        // Verified root-owned system binary beats current_exe().
         assert_eq!(
             helper_path_with(None, Some(PathBuf::from("/some/exe")), true),
+            PathBuf::from(SYSTEM_HELPER_PATH)
+        );
+        // Untrusted or missing system binary falls back to current_exe() (portable mode).
+        assert_eq!(
+            helper_path_with(None, Some(PathBuf::from("/some/exe")), false),
             PathBuf::from("/some/exe")
         );
+        // System binary selected when current_exe() is unavailable.
         assert_eq!(
             helper_path_with(None, None, true),
-            PathBuf::from("/usr/bin/fedora-updater")
+            PathBuf::from(SYSTEM_HELPER_PATH)
         );
+        // Last-resort fallback when neither is available.
         assert_eq!(
             helper_path_with(None, None, false),
             PathBuf::from("fedora-updater")
         );
+    }
+
+    #[test]
+    fn is_trusted_root_binary_checks_ownership_and_mode() {
+        // Pure metadata matrix.
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100755));
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100750));
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100700));
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100555));
+
+        assert!(!metadata_is_trusted_root_binary(true, 1000, 0o100755));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100775));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100757));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100777));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100644));
+        assert!(!metadata_is_trusted_root_binary(false, 0, 0o040755));
+
+        // Filesystem checks using tempfiles.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_trusted_root_binary(&dir.path().join("missing")));
+
+        let subdir = dir.path().join("subdir");
+        std::fs::create_dir(&subdir).unwrap();
+        std::fs::set_permissions(&subdir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!is_trusted_root_binary(&subdir));
+
+        let bin = dir.path().join("fedora-updater");
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_trusted_root_binary(&bin));
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(!is_trusted_root_binary(&bin));
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(!is_trusted_root_binary(&bin));
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner_is_root = std::fs::metadata(&bin).unwrap().uid() == 0;
+        assert_eq!(is_trusted_root_binary(&bin), owner_is_root);
     }
 
     #[test]

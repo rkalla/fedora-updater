@@ -2450,6 +2450,10 @@ mod tests {
             api.apply.as_ref().err()
         );
         assert!(
+            api.list_unused.is_some(),
+            "expected flatpak_installation_list_unused_refs"
+        );
+        assert!(
             api.appdata_summary.is_some(),
             "expected flatpak_installed_ref_get_appdata_summary"
         );
@@ -2462,8 +2466,31 @@ mod tests {
             "expected flatpak_transaction_operation_get_installed_size"
         );
 
-        let sys_res = query_updates(false);
-        assert!(sys_res.is_ok(), "system query failed: {:?}", sys_res.err());
+        let user_updates = query_updates(true);
+        assert!(
+            user_updates.is_ok(),
+            "user query_updates failed: {:?}",
+            user_updates.err()
+        );
+        let user_unused = query_unused_refs(true);
+        assert!(
+            matches!(user_unused, NativeOutcome::Handled(Ok(_))),
+            "user query_unused_refs failed: {user_unused:?}"
+        );
+
+        if std::path::Path::new("/var/lib/flatpak/repo").exists() {
+            let sys_updates = query_updates(false);
+            assert!(
+                sys_updates.is_ok(),
+                "system query_updates failed: {:?}",
+                sys_updates.err()
+            );
+            let sys_unused = query_unused_refs(false);
+            assert!(
+                matches!(sys_unused, NativeOutcome::Handled(Ok(_))),
+                "system query_unused_refs failed: {sys_unused:?}"
+            );
+        }
     }
 
     #[test]

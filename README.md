@@ -161,10 +161,10 @@ fedora-updater --helper  → allowlisted privileged helper (launched via pkexec 
 ```
 
 1. **Unprivileged D-Bus checks & history:** `dnf5daemon-server` sessions are opened with an empty option map (`SessionManager.open_session({})`), never overriding repo/base config, so checking for updates and viewing history do not trigger Polkit prompts.
-2. **Allowlisted helper:** When CLI fallback elevation is required (`pkexec /path/to/fedora-updater --helper`), the GUI spawns a single helper session for the window lifetime. The helper accepts only fixed, hardcoded argv allowlists for `/usr/bin/dnf` and `/usr/bin/fwupdmgr` and never touches user environment overrides.
-3. **Polkit policy (`auth_admin_keep`):** [`data/dev.fedora.Updater.policy`](data/dev.fedora.Updater.policy) lets active desktop sessions keep authentication cached across operations in a run without the GUI ever handling passwords.
+2. **System install vs. portable elevation:** When a verified root-owned, executable, non-group/world-writable `/usr/bin/fedora-updater` is installed (RPM or `./scripts/install-helper.sh`), the GUI automatically prefers `/usr/bin/fedora-updater --helper` ahead of `current_exe()` so elevation binds to [`data/dev.fedora.Updater.policy`](data/dev.fedora.Updater.policy) (`auth_admin_keep`, `org.freedesktop.policykit.exec.path = /usr/bin/fedora-updater`). Without a system install, portable mode falls back to elevating `current_exe()` via generic `pkexec` and relies on running from a trusted, non-shared user directory.
+3. **Hardened `--helper` session:** The GUI spawns a single helper session for the window lifetime. `--helper` enforces static, hardcoded `argv` allowlists for `/usr/bin/dnf` and `/usr/bin/fwupdmgr`, clears inherited environment variables (`env_clear()` with a minimal fixed environment), frames all child output with `__LINE__ ` / `__DRAW__ `, sets `PR_SET_PDEATHSIG(SIGKILL)`, and terminates active child process groups on `stdin` EOF or parent exit.
 
-For local testing without Polkit elevation:
+For local testing without Polkit elevation (unprivileged GUI-side dev/test knobs only — never read inside `--helper`; see [`SECURITY.md`](SECURITY.md) for the full threat model):
 
 ```bash
 export FEDORA_UPDATER_HELPER_DIRECT=1   # run --helper without pkexec
