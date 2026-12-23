@@ -15,10 +15,15 @@ concurrency:
 
 jobs:
   check:
-    name: Test, Lint & Build (Fedora)
+    name: Test, Lint & Build (Fedora ${{ matrix.fedora }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest currently supported Fedora release + current latest stable release.
+        fedora: ["44", "latest"]
     container:
-      image: fedora:latest
+      image: fedora:${{ matrix.fedora }}
       options: --init
 
     steps:
@@ -44,9 +49,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-fedora-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-fedora-${{ matrix.fedora }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-fedora-cargo-
+            ${{ runner.os }}-fedora-${{ matrix.fedora }}-cargo-
 
       - name: Run offline unit, functional, and pipe E2E tests
         run: cargo test

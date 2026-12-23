@@ -2491,6 +2491,321 @@ mod tests {
                 "system query_unused_refs failed: {sys_unused:?}"
             );
         }
+
+        unsafe {
+            assert_live_transaction_signal_callbacks_and_noop_run(api);
+        }
+    }
+
+    unsafe fn assert_live_transaction_signal_callbacks_and_noop_run(api: &'static FlatpakApi) {
+        let apply_api = api.apply.as_ref().expect("FlatpakApplyApi resolved");
+        let handle = api._keep_open as *mut c_void;
+
+        let tx_get_type: unsafe extern "C" fn() -> glib::ffi::GType =
+            load_fn(handle, c"flatpak_transaction_get_type").expect("flatpak_transaction_get_type");
+        let op_get_type: unsafe extern "C" fn() -> glib::ffi::GType = load_fn(
+            handle,
+            c"flatpak_transaction_operation_get_type",
+        )
+        .expect("flatpak_transaction_operation_get_type");
+        let prog_get_type: unsafe extern "C" fn() -> glib::ffi::GType = load_fn(
+            handle,
+            c"flatpak_transaction_progress_get_type",
+        )
+        .expect("flatpak_transaction_progress_get_type");
+        let new_for_path: unsafe extern "C" fn(
+            *mut gtk::gio::ffi::GFile,
+            glib::ffi::gboolean,
+            Cancel,
+            ErrSlot,
+        ) -> *mut FlatpakInstallation = load_fn(handle, c"flatpak_installation_new_for_path")
+            .expect("flatpak_installation_new_for_path");
+
+        let tx_gtype = tx_get_type();
+        let op_gtype = op_get_type();
+        let prog_gtype = prog_get_type();
+        let tx_class = glib::gobject_ffi::g_type_class_ref(tx_gtype);
+        let op_class = glib::gobject_ffi::g_type_class_ref(op_gtype);
+        let prog_class = glib::gobject_ffi::g_type_class_ref(prog_gtype);
+        assert!(!tx_class.is_null() && !op_class.is_null() && !prog_class.is_null());
+
+        let query_sig = |itype: glib::ffi::GType, name: &CStr| -> glib::gobject_ffi::GSignalQuery {
+            let sig_id = glib::gobject_ffi::g_signal_lookup(name.as_ptr(), itype);
+            assert!(
+                sig_id != 0,
+                "signal {:?} not registered on GType {itype}",
+                name
+            );
+            let mut q = std::mem::zeroed::<glib::gobject_ffi::GSignalQuery>();
+            glib::gobject_ffi::g_signal_query(sig_id, &mut q);
+            assert_eq!(q.signal_id, sig_id);
+            q
+        };
+        let is_int32_abi_fundamental = |t: glib::ffi::GType| -> bool {
+            let f = glib::gobject_ffi::g_type_fundamental(t);
+            matches!(
+                f,
+                glib::gobject_ffi::G_TYPE_INT
+                    | glib::gobject_ffi::G_TYPE_UINT
+                    | glib::gobject_ffi::G_TYPE_ENUM
+                    | glib::gobject_ffi::G_TYPE_FLAGS
+            )
+        };
+
+        // 1) Verify runtime GObject signal metadata matches our extern "C" callback signatures.
+        let q_ready = query_sig(tx_gtype, c"ready");
+        assert_eq!(q_ready.return_type, glib::gobject_ffi::G_TYPE_BOOLEAN);
+        assert_eq!(q_ready.n_params, 0);
+
+        let q_new_op = query_sig(tx_gtype, c"new-operation");
+        assert_eq!(q_new_op.return_type, glib::gobject_ffi::G_TYPE_NONE);
+        assert_eq!(q_new_op.n_params, 2);
+        let new_op_params = std::slice::from_raw_parts(q_new_op.param_types, 2);
+        assert_eq!(new_op_params[0], op_gtype);
+        assert_eq!(new_op_params[1], prog_gtype);
+
+        let q_op_done = query_sig(tx_gtype, c"operation-done");
+        assert_eq!(q_op_done.return_type, glib::gobject_ffi::G_TYPE_NONE);
+        assert_eq!(q_op_done.n_params, 3);
+        let op_done_params = std::slice::from_raw_parts(q_op_done.param_types, 3);
+        assert_eq!(op_done_params[0], op_gtype);
+        assert_eq!(op_done_params[1], glib::gobject_ffi::G_TYPE_STRING);
+        assert!(is_int32_abi_fundamental(op_done_params[2]));
+
+        let q_op_err = query_sig(tx_gtype, c"operation-error");
+        assert_eq!(q_op_err.return_type, glib::gobject_ffi::G_TYPE_BOOLEAN);
+        assert_eq!(q_op_err.n_params, 3);
+        let op_err_params = std::slice::from_raw_parts(q_op_err.param_types, 3);
+        assert_eq!(op_err_params[0], op_gtype);
+        assert_eq!(
+            glib::gobject_ffi::g_type_fundamental(op_err_params[1]),
+            glib::gobject_ffi::G_TYPE_BOXED
+        );
+        assert!(is_int32_abi_fundamental(op_err_params[2]));
+
+        let q_prog_changed = query_sig(prog_gtype, c"changed");
+        assert_eq!(q_prog_changed.return_type, glib::gobject_ffi::G_TYPE_NONE);
+        assert_eq!(q_prog_changed.n_params, 0);
+
+        // 2) Create an isolated temp FlatpakInstallation and real FlatpakTransaction, connect all
+        //    raw extern "C" callbacks, marshal live signals through GLib, and run a no-op transaction.
+        let tmp = tempfile::tempdir().expect("tempdir for isolated FlatpakInstallation");
+        let c_path =
+            CString::new(tmp.path().to_str().expect("utf-8 tempdir")).expect("cstring tempdir");
+        let gfile = OwnedGObj::from_raw(gtk::gio::ffi::g_file_new_for_path(c_path.as_ptr()))
+            .expect("g_file_new_for_path");
+
+        let mut error: *mut glib::ffi::GError = std::ptr::null_mut();
+        let installation = OwnedGObj::from_raw(new_for_path(
+            gfile.as_ptr(),
+            glib::ffi::GTRUE,
+            std::ptr::null_mut(),
+            &mut error,
+        ))
+        .unwrap_or_else(|| panic!("flatpak_installation_new_for_path failed: {}", take_error(error)));
+
+        let transaction = OwnedGObj::from_raw((api.new_transaction)(
+            installation.as_ptr(),
+            std::ptr::null_mut(),
+            &mut error,
+        ))
+        .unwrap_or_else(|| panic!("flatpak_transaction_new_for_installation failed: {}", take_error(error)));
+        (api.set_no_interaction)(transaction.as_ptr(), glib::ffi::GTRUE);
+        assert_ne!((apply_api.is_empty)(transaction.as_ptr()), glib::ffi::GFALSE);
+
+        let cancellable = FlatpakCancellable::new().expect("create GCancellable");
+        let mut lines: Vec<String> = Vec::new();
+        let mut draws: Vec<String> = Vec::new();
+        let mut hints: Vec<ProgressHint> = Vec::new();
+        {
+            let mut on_line = |l: String| lines.push(l);
+            let mut on_draw = |d: String| draws.push(d);
+            let mut on_progress = |h: ProgressHint| hints.push(h);
+            let mut ctx = TxRunContext {
+                api,
+                apply_api,
+                transaction: transaction.as_ptr(),
+                cancellable: cancellable.clone(),
+                tracker: FlatpakTransactionTracker::new(Vec::new()),
+                on_line: &mut on_line,
+                on_draw: &mut on_draw,
+                on_progress: &mut on_progress,
+                active_progress: None,
+            };
+            let ctx_ptr = (&mut ctx as *mut TxRunContext<'_>) as glib::ffi::gpointer;
+
+            let h_ready = connect_raw_signal(
+                transaction.as_ptr(),
+                c"ready",
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(*mut c_void, glib::ffi::gpointer) -> glib::ffi::gboolean,
+                    unsafe extern "C" fn(),
+                >(on_apply_ready)),
+                ctx_ptr,
+            );
+            let h_new_op = connect_raw_signal(
+                transaction.as_ptr(),
+                c"new-operation",
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(
+                        *mut c_void,
+                        *mut FlatpakTransactionOperation,
+                        *mut FlatpakTransactionProgress,
+                        glib::ffi::gpointer,
+                    ),
+                    unsafe extern "C" fn(),
+                >(on_new_operation)),
+                ctx_ptr,
+            );
+            let h_op_done = connect_raw_signal(
+                transaction.as_ptr(),
+                c"operation-done",
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(
+                        *mut c_void,
+                        *mut FlatpakTransactionOperation,
+                        *const c_char,
+                        u32,
+                        glib::ffi::gpointer,
+                    ),
+                    unsafe extern "C" fn(),
+                >(on_operation_done)),
+                ctx_ptr,
+            );
+            let h_op_error = connect_raw_signal(
+                transaction.as_ptr(),
+                c"operation-error",
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(
+                        *mut c_void,
+                        *mut FlatpakTransactionOperation,
+                        *const glib::ffi::GError,
+                        u32,
+                        glib::ffi::gpointer,
+                    ) -> glib::ffi::gboolean,
+                    unsafe extern "C" fn(),
+                >(on_operation_error)),
+                ctx_ptr,
+            );
+            assert!(
+                h_ready != 0 && h_new_op != 0 && h_op_done != 0 && h_op_error != 0,
+                "all FlatpakTransaction signals must connect with non-zero handler IDs"
+            );
+
+            // Live C closure marshal: `ready` returns GTRUE while active.
+            let mut ready_ret: glib::ffi::gboolean = glib::ffi::GFALSE;
+            glib::gobject_ffi::g_signal_emit_by_name(
+                transaction.as_ptr(),
+                c"ready".as_ptr(),
+                &mut ready_ret as *mut glib::ffi::gboolean,
+            );
+            assert_eq!(ready_ret, glib::ffi::GTRUE);
+
+            // Live C closure marshal on a real `FlatpakTransactionProgress` GObject, exercising
+            // `progress_set_update_frequency` and all five `progress_get_*` FFI getters inside
+            // `on_progress_changed`.
+            let prog_obj = OwnedGObj::from_raw(glib::gobject_ffi::g_object_new(
+                prog_gtype,
+                std::ptr::null::<c_char>(),
+            ))
+            .expect("instantiate FlatpakTransactionProgress");
+            (apply_api.progress_set_update_frequency)(prog_obj.as_ptr(), 250);
+            let h_prog = connect_raw_signal(
+                prog_obj.as_ptr(),
+                c"changed",
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(*mut FlatpakTransactionProgress, glib::ffi::gpointer),
+                    unsafe extern "C" fn(),
+                >(on_progress_changed)),
+                ctx_ptr,
+            );
+            assert_ne!(
+                h_prog, 0,
+                "FlatpakTransactionProgress::changed must connect with non-zero handler ID"
+            );
+            glib::gobject_ffi::g_signal_emit_by_name(prog_obj.as_ptr(), c"changed".as_ptr());
+            glib::gobject_ffi::g_signal_handler_disconnect(prog_obj.as_ptr(), h_prog);
+
+            // Live C closure marshal for `new-operation`, `operation-done`, and `operation-error`
+            // (null operation exercises GLib/libffi argument & return-value marshalling cleanly;
+            // `FlatpakTransactionOperation` has no public standalone constructor).
+            glib::gobject_ffi::g_signal_emit_by_name(
+                transaction.as_ptr(),
+                c"new-operation".as_ptr(),
+                std::ptr::null_mut::<FlatpakTransactionOperation>(),
+                prog_obj.as_ptr::<FlatpakTransactionProgress>(),
+            );
+            glib::gobject_ffi::g_signal_emit_by_name(
+                transaction.as_ptr(),
+                c"operation-done".as_ptr(),
+                std::ptr::null_mut::<FlatpakTransactionOperation>(),
+                c"0123456789abcdef".as_ptr(),
+                FLATPAK_TRANSACTION_RESULT_NO_CHANGE,
+            );
+
+            let err_quark = glib::ffi::g_quark_from_static_string(c"fedora-updater-test".as_ptr());
+            let gerr = glib::ffi::g_error_new_literal(
+                err_quark,
+                1,
+                c"simulated transient mirror error".as_ptr(),
+            );
+            let mut err_ret: glib::ffi::gboolean = glib::ffi::GTRUE;
+            glib::gobject_ffi::g_signal_emit_by_name(
+                transaction.as_ptr(),
+                c"operation-error".as_ptr(),
+                std::ptr::null_mut::<FlatpakTransactionOperation>(),
+                gerr as *const glib::ffi::GError,
+                FLATPAK_TRANSACTION_ERROR_DETAILS_NON_FATAL,
+                &mut err_ret as *mut glib::ffi::gboolean,
+            );
+            assert_eq!(err_ret, glib::ffi::GFALSE);
+            glib::ffi::g_error_free(gerr);
+
+            // Real no-op `flatpak_transaction_run` with all signals attached on isolated installation.
+            let ran = (api.run)(transaction.as_ptr(), cancellable.as_ptr(), &mut error);
+            assert_ne!(
+                ran,
+                glib::ffi::GFALSE,
+                "no-op flatpak_transaction_run failed: {}",
+                take_error(error)
+            );
+            assert!(error.is_null());
+
+            // Pre-cancelled `GCancellable` makes `ready` return GFALSE through GLib's marshaller
+            // and aborts `flatpak_transaction_run` cleanly.
+            cancellable.cancel();
+            let mut cancelled_ready_ret: glib::ffi::gboolean = glib::ffi::GTRUE;
+            glib::gobject_ffi::g_signal_emit_by_name(
+                transaction.as_ptr(),
+                c"ready".as_ptr(),
+                &mut cancelled_ready_ret as *mut glib::ffi::gboolean,
+            );
+            assert_eq!(cancelled_ready_ret, glib::ffi::GFALSE);
+
+            let ran_cancelled = (api.run)(transaction.as_ptr(), cancellable.as_ptr(), &mut error);
+            assert_eq!(
+                ran_cancelled,
+                glib::ffi::GFALSE,
+                "cancelled flatpak_transaction_run must return FALSE"
+            );
+            assert!(!error.is_null(), "cancelled run must populate GError");
+            let cancel_msg = take_error(error);
+            assert!(!cancel_msg.is_empty());
+
+            for hid in [h_ready, h_new_op, h_op_done, h_op_error] {
+                glib::gobject_ffi::g_signal_handler_disconnect(transaction.as_ptr(), hid);
+            }
+            ctx.detach_active_progress();
+        }
+
+        assert!(
+            !draws.is_empty() && !hints.is_empty(),
+            "expected live progress signal emission to populate draws and hints"
+        );
+
+        glib::gobject_ffi::g_type_class_unref(prog_class);
+        glib::gobject_ffi::g_type_class_unref(op_class);
+        glib::gobject_ffi::g_type_class_unref(tx_class);
     }
 
     #[test]
