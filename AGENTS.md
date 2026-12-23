@@ -43,9 +43,10 @@ Single multi-call Rust binary (`fedora-updater` GNOME/GTK4/Libadwaita GUI and `f
 
 ## Verification
 
-Before committing code changes, run the relevant checks (all four for full code changes; skip unaffected build/test steps for docs-only edits):
+Before committing code changes, run the relevant checks (all five for full code changes; skip unaffected build/test steps for docs-only edits):
 
 ```bash
+cargo fmt --all -- --check                # consistent rustfmt formatting
 cargo test                                # fast offline unit/state/functional/pipe tests
 ./scripts/test-ui-headless.sh             # headless GTK4/Libadwaita UI E2E tests
 cargo clippy --all-targets -- -D warnings # strict lints, zero warnings

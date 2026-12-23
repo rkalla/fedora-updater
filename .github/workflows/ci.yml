@@ -33,6 +33,7 @@ jobs:
             rust \
             cargo \
             clippy \
+            rustfmt \
             gtk4-devel \
             libadwaita-devel \
             blueprint-compiler \
@@ -58,6 +59,9 @@ jobs:
 
       - name: Run headless GTK4 / Libadwaita E2E UI tests
         run: ./scripts/test-ui-headless.sh
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
       - name: Run Clippy lints
         run: cargo clippy --all-targets -- -D warnings

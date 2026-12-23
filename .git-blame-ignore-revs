@@ -1,0 +1,3 @@
+# Pure formatting commits ignored by `git blame --ignore-revs-file` and GitHub's blame UI.
+# Format Rust sources with cargo fmt
+a8812aa9261daa82fd566c317d71f4751178c424
