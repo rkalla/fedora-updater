@@ -150,14 +150,108 @@ fn emit_item_status(
     );
 }
 
+/// Whether an apply request covers all discovered items per source or a partial
+/// per-item subset for specific sources (used by fail-closed CLI fallback guards).
+///
+/// Deliberately has no [`Default`] implementation so callers must explicitly state
+/// whether a package list is a full-source or selective apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyScope {
+    /// Every discovered item for each included source is selected.
+    Full,
+    /// Sources included in the set have at least one discovered item deselected
+    /// and therefore must never fall back to full-source CLI helper commands.
+    Partial(BTreeSet<UpdateSource>),
+}
+
+impl ApplyScope {
+    /// Construct an [`ApplyScope`] from a set of partially-selected sources
+    /// ([`ApplyScope::Full`] when `partial_sources` is empty).
+    pub fn from_partial_sources(partial_sources: BTreeSet<UpdateSource>) -> Self {
+        if partial_sources.is_empty() {
+            Self::Full
+        } else {
+            Self::Partial(partial_sources)
+        }
+    }
+
+    /// True if `source` has unselected discovered items and must fail closed on CLI fallback.
+    pub fn is_partial(&self, source: UpdateSource) -> bool {
+        match self {
+            Self::Full => false,
+            Self::Partial(sources) => sources.contains(&source),
+        }
+    }
+}
+
+/// Complete, self-describing apply execution request.
+///
+/// Requires an explicit [`ApplyScope`] (no [`Default`] implementation) so callers
+/// cannot accidentally omit partial-selection metadata and re-open CLI fallback
+/// broadening.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyRequest {
+    pub packages: Vec<Package>,
+    pub mode: ApplyMode,
+    pub config: SourceConfig,
+    pub scope: ApplyScope,
+}
+
+impl ApplyRequest {
+    /// Construct a request with explicit packages, execution mode, source config, and scope.
+    pub fn new(
+        packages: Vec<Package>,
+        mode: ApplyMode,
+        config: SourceConfig,
+        scope: ApplyScope,
+    ) -> Self {
+        Self {
+            packages,
+            mode,
+            config,
+            scope,
+        }
+    }
+
+    /// Explicit full-source live apply across all enabled sources.
+    pub fn full_live(packages: Vec<Package>) -> Self {
+        Self::new(
+            packages,
+            ApplyMode::Live,
+            SourceConfig::all_enabled(),
+            ApplyScope::Full,
+        )
+    }
+
+    /// Explicit full-source apply with a chosen [`ApplyMode`] and [`SourceConfig`].
+    pub fn full_with_mode_and_config(
+        packages: Vec<Package>,
+        mode: ApplyMode,
+        config: SourceConfig,
+    ) -> Self {
+        Self::new(packages, mode, config, ApplyScope::Full)
+    }
+
+    /// Whether this request can bypass our upfront `--helper` Polkit wait screen.
+    pub fn skips_helper_auth_ui(&self, native_dnf: bool, native_fwupd: bool) -> bool {
+        super::lifecycle::apply_skips_helper_auth_ui(
+            &self.packages,
+            self.mode,
+            native_dnf,
+            native_fwupd,
+            &self.scope,
+        )
+    }
+}
+
 /// Whether CLI `dnf update -y` fallback via `--helper` is allowed.
 ///
 /// Only full-source live/live-and-reboot DNF applies may fall back to the static
 /// `/usr/bin/dnf update -y` helper command. Partial selections and non-live modes
 /// (`DownloadOnly`, `OfflineOnReboot`) must fail closed when `dnf5daemon-server`
 /// D-Bus is unavailable.
-pub fn dnf_cli_fallback_allowed(mode: ApplyMode, partial_sources: &BTreeSet<UpdateSource>) -> bool {
-    !partial_sources.contains(&UpdateSource::Dnf)
+pub fn dnf_cli_fallback_allowed(mode: ApplyMode, scope: &ApplyScope) -> bool {
+    !scope.is_partial(UpdateSource::Dnf)
         && matches!(mode, ApplyMode::Live | ApplyMode::LiveAndReboot)
 }
 
@@ -165,123 +259,44 @@ pub fn dnf_cli_fallback_allowed(mode: ApplyMode, partial_sources: &BTreeSet<Upda
 ///
 /// Only non-`DownloadOnly`, non-partial firmware applies may fall back to the static
 /// `/usr/bin/fwupdmgr update -y ...` helper command.
-pub fn fwupd_cli_fallback_allowed(
-    mode: ApplyMode,
-    partial_sources: &BTreeSet<UpdateSource>,
-) -> bool {
-    mode != ApplyMode::DownloadOnly && !partial_sources.contains(&UpdateSource::Firmware)
+pub fn fwupd_cli_fallback_allowed(mode: ApplyMode, scope: &ApplyScope) -> bool {
+    mode != ApplyMode::DownloadOnly && !scope.is_partial(UpdateSource::Firmware)
 }
 
-/// Apply all pending sources sequentially (`ApplyMode::Live`). Reuses the
-/// shared helper session when still open (no second password).
-pub fn run_apply_all(tx: Sender<WorkerMsg>, packages: Vec<Package>) {
-    run_apply_all_with_mode(tx, packages, ApplyMode::Live);
-}
-
-/// Apply selected packages using the specified execution mode.
-pub fn run_apply_all_with_mode(tx: Sender<WorkerMsg>, packages: Vec<Package>, mode: ApplyMode) {
-    run_apply_all_with_mode_and_config(tx, packages, mode, SourceConfig::all_enabled());
-}
-
-/// Apply selected packages using the specified execution mode and [`SourceConfig`].
-pub fn run_apply_all_with_mode_and_config(
-    tx: Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    mode: ApplyMode,
-    config: SourceConfig,
-) {
-    run_apply_all_with_options(tx, packages, mode, config, BTreeSet::new());
-}
-
-/// Apply selected packages using the specified execution mode, [`SourceConfig`], and
-/// partial-source tracking set for fail-closed CLI fallback guards.
-pub fn run_apply_all_with_options(
-    tx: Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    mode: ApplyMode,
-    config: SourceConfig,
-    partial_sources: BTreeSet<UpdateSource>,
-) {
+/// Spawn [`execute_apply`] on a background thread against [`SystemRuntime`].
+/// Reuses the shared helper session when still open (no second password).
+pub fn run_apply(tx: Sender<WorkerMsg>, request: ApplyRequest) {
     let gen = begin_background_work();
     thread::spawn(move || {
         let cancel = CancelCheck::GlobalGen(gen);
-        execute_apply_all_inner(&tx, packages, mode, &SystemRuntime, cancel, &config, &partial_sources);
+        execute_apply_all_inner(&tx, request, &SystemRuntime, cancel);
     });
 }
 
-/// Spawn [`execute_apply_all`] on a background thread using a custom [`OrchestratorRuntime`].
-pub fn run_apply_all_with<R: OrchestratorRuntime>(
+/// Spawn [`execute_apply`] on a background thread using a custom [`OrchestratorRuntime`].
+pub fn run_apply_with<R: OrchestratorRuntime>(
     tx: Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    runtime: R,
-) -> WorkCancel {
-    run_apply_all_with_runtime_mode(tx, packages, ApplyMode::Live, runtime)
-}
-
-/// Spawn [`execute_apply_all_with_mode`] on a background thread using a custom [`OrchestratorRuntime`].
-pub fn run_apply_all_with_runtime_mode<R: OrchestratorRuntime>(
-    tx: Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    mode: ApplyMode,
+    request: ApplyRequest,
     runtime: R,
 ) -> WorkCancel {
     let cancel = WorkCancel::new();
     let worker_cancel = cancel.clone();
-    let partial_sources = BTreeSet::new();
     thread::spawn(move || {
-        let cfg = SourceConfig::all_enabled();
         let token = CancelCheck::Token(worker_cancel);
-        execute_apply_all_inner(&tx, packages, mode, &runtime, token, &cfg, &partial_sources);
+        execute_apply_all_inner(&tx, request, &runtime, token);
     });
     cancel
 }
 
-/// Synchronously run the full live apply pipeline against `runtime`.
-pub fn execute_apply_all<R: OrchestratorRuntime>(
+/// Synchronously run the apply pipeline against `runtime` with explicit [`ApplyRequest`].
+pub fn execute_apply<R: OrchestratorRuntime>(
     tx: &Sender<WorkerMsg>,
-    packages: Vec<Package>,
+    request: ApplyRequest,
     runtime: &R,
     cancel: &WorkCancel,
-) {
-    execute_apply_all_with_mode(tx, packages, ApplyMode::Live, runtime, cancel);
-}
-
-/// Synchronously run the apply pipeline with explicit [`ApplyMode`] against `runtime`.
-pub fn execute_apply_all_with_mode<R: OrchestratorRuntime>(
-    tx: &Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    mode: ApplyMode,
-    runtime: &R,
-    cancel: &WorkCancel,
-) {
-    execute_apply_all_with_mode_and_config(tx, packages, mode, runtime, cancel, &SourceConfig::all_enabled());
-}
-
-/// Synchronously run the apply pipeline filtering out any disabled sources in `config`.
-pub fn execute_apply_all_with_mode_and_config<R: OrchestratorRuntime>(
-    tx: &Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    mode: ApplyMode,
-    runtime: &R,
-    cancel: &WorkCancel,
-    config: &SourceConfig,
-) {
-    execute_apply_all_with_options(tx, packages, mode, runtime, cancel, config, &BTreeSet::new());
-}
-
-/// Synchronously run the apply pipeline with explicit mode, source config, and
-/// partial-source tracking set for fail-closed CLI fallback guards.
-pub fn execute_apply_all_with_options<R: OrchestratorRuntime>(
-    tx: &Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    mode: ApplyMode,
-    runtime: &R,
-    cancel: &WorkCancel,
-    config: &SourceConfig,
-    partial_sources: &BTreeSet<UpdateSource>,
 ) {
     let token = CancelCheck::Token(cancel.clone());
-    execute_apply_all_inner(tx, packages, mode, runtime, token, config, partial_sources);
+    execute_apply_all_inner(tx, request, runtime, token);
 }
 
 fn default_apply_backend(source: UpdateSource) -> &'static str {
@@ -305,7 +320,7 @@ fn apply_dnf_source<R: OrchestratorRuntime>(
     runtime: &R,
     packages: &[Package],
     mode: ApplyMode,
-    partial_sources: &BTreeSet<UpdateSource>,
+    scope: &ApplyScope,
     session_ensured: &mut bool,
 ) -> Option<SourceApplyResult> {
     let source = UpdateSource::Dnf;
@@ -351,7 +366,7 @@ fn apply_dnf_source<R: OrchestratorRuntime>(
             Some(res.with_outcome(1, native_log, false, None))
         }
         NativeOutcome::Unavailable(reason) => {
-            if !dnf_cli_fallback_allowed(mode, partial_sources) {
+            if !dnf_cli_fallback_allowed(mode, scope) {
                 let detail = if reason.trim().is_empty() { "service unavailable" } else { reason.trim() };
                 let msg = match mode {
                     ApplyMode::DownloadOnly => format!(
@@ -568,7 +583,7 @@ fn apply_firmware_source<R: OrchestratorRuntime>(
     runtime: &R,
     packages: &[Package],
     mode: ApplyMode,
-    partial_sources: &BTreeSet<UpdateSource>,
+    scope: &ApplyScope,
     session_ensured: &mut bool,
     fw_apply_executed: &mut bool,
 ) -> SourceApplyResult {
@@ -597,7 +612,7 @@ fn apply_firmware_source<R: OrchestratorRuntime>(
             res.with_outcome(1, native_log, false, None)
         }
         NativeOutcome::Unavailable(reason) => {
-            if !fwupd_cli_fallback_allowed(mode, partial_sources) {
+            if !fwupd_cli_fallback_allowed(mode, scope) {
                 let detail = if reason.trim().is_empty() { "service unavailable" } else { reason.trim() };
                 let msg = format!(
                     "Selective firmware update requires fwupd D-Bus service ({detail}); refusing to fall back to full 'fwupdmgr update'."
@@ -613,13 +628,16 @@ fn apply_firmware_source<R: OrchestratorRuntime>(
 
 fn execute_apply_all_inner<R: OrchestratorRuntime>(
     tx: &Sender<WorkerMsg>,
-    packages: Vec<Package>,
-    mode: ApplyMode,
+    request: ApplyRequest,
     runtime: &R,
     cancel: CancelCheck,
-    config: &SourceConfig,
-    partial_sources: &BTreeSet<UpdateSource>,
 ) {
+    let ApplyRequest {
+        packages,
+        mode,
+        config,
+        scope,
+    } = request;
     let run_started = Instant::now();
     let ch = WorkChannel { tx, cancel };
     let packages: Vec<Package> = packages.into_iter().filter(|p| config.is_enabled(p.source)).collect();
@@ -637,10 +655,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     // Only allocate our helper session up front when CLI DNF or CLI fwupd fallback is permitted.
     let needs_dnf_helper = sources.contains(&UpdateSource::Dnf)
         && !runtime.dnf_dbus_available()
-        && dnf_cli_fallback_allowed(mode, partial_sources);
+        && dnf_cli_fallback_allowed(mode, &scope);
     let needs_fw_helper = sources.contains(&UpdateSource::Firmware)
         && !runtime.fwupd_dbus_available()
-        && fwupd_cli_fallback_allowed(mode, partial_sources);
+        && fwupd_cli_fallback_allowed(mode, &scope);
     let mut session_ensured = false;
     if needs_dnf_helper || needs_fw_helper {
         if let Err(e) = runtime.ensure_session() {
@@ -692,7 +710,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         });
 
         let result = match source {
-            UpdateSource::Dnf => apply_dnf_source(&ch, runtime, &packages, mode, partial_sources, &mut session_ensured),
+            UpdateSource::Dnf => apply_dnf_source(&ch, runtime, &packages, mode, &scope, &mut session_ensured),
             UpdateSource::RpmOstree => apply_rpm_ostree_source(&ch, runtime, &packages, mode),
             UpdateSource::FlatpakUser | UpdateSource::FlatpakSystem => {
                 Some(apply_flatpak_source(&ch, runtime, source, &packages, mode))
@@ -717,7 +735,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                 runtime,
                 &packages,
                 mode,
-                partial_sources,
+                &scope,
                 &mut session_ensured,
                 &mut fw_apply_executed,
             )),
@@ -797,7 +815,7 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                 ch.line("fwupd", format!("Reboot status check skipped: {e}"));
             }
             NativeOutcome::Unavailable(_) => {
-                let allow_helper = session_ensured || fwupd_cli_fallback_allowed(mode, partial_sources);
+                let allow_helper = session_ensured || fwupd_cli_fallback_allowed(mode, &scope);
                 if allow_helper && (session_ensured || runtime.ensure_session().is_ok()) {
                     ch.line("fwupd", "Checking whether a reboot is needed…".into());
                     let mut log = String::new();

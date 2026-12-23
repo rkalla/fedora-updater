@@ -10,8 +10,8 @@ use libadwaita::Toast;
 use fedora_updater::console::ConsoleBuffer;
 use fedora_updater::model::{ApplyMode, AuthPurpose, DetailView, IdleScreen, RetryAction};
 use fedora_updater::orchestrator::{
-    apply_skips_helper_auth_ui_with_partial, cancel_background_work, check_requires_helper_auth,
-    run_apply_all_with_options, run_check_with_config, session_started_event, WorkerMsg,
+    cancel_background_work, check_requires_helper_auth, run_apply, run_check_with_config,
+    session_started_event, ApplyRequest, ApplyScope, WorkerMsg,
 };
 use fedora_updater::presenter::phase_completion_notification;
 use fedora_updater::privilege::{kill_recorded_helper, kill_recorded_local_command};
@@ -142,16 +142,18 @@ fn run_apply_transition(
     if dispatch(state, console, widgets, event, true).is_err() {
         return;
     }
-    let (packages, partial_sources) = {
+    let request = {
         let st = state.borrow();
-        (st.packages().to_vec(), st.partial_apply_sources.clone())
+        ApplyRequest::new(
+            st.packages().to_vec(),
+            mode,
+            widgets.prefs.borrow().source_config(),
+            ApplyScope::from_partial_sources(st.partial_apply_sources.clone()),
+        )
     };
-    if apply_skips_helper_auth_ui_with_partial(
-        &packages,
-        mode,
+    if request.skips_helper_auth_ui(
         widgets.native_dnf_available.get(),
         widgets.native_fwupd_available.get(),
-        &partial_sources,
     ) && dispatch(
         state,
         console,
@@ -163,8 +165,7 @@ fn run_apply_transition(
     {
         return;
     }
-    let config = widgets.prefs.borrow().source_config();
-    run_apply_all_with_options(tx, packages, mode, config, partial_sources);
+    run_apply(tx, request);
 }
 
 pub(super) fn begin_apply(

@@ -10,7 +10,7 @@ use crate::model::{ApplyMode, AuthPurpose, Package, RetryAction, UpdateSource};
 use crate::privilege::{close_session, kill_recorded_local_command, session_is_alive};
 use crate::state::Event as StateEvent;
 
-use super::apply::{dnf_cli_fallback_allowed, fwupd_cli_fallback_allowed};
+use super::apply::{dnf_cli_fallback_allowed, fwupd_cli_fallback_allowed, ApplyScope};
 use super::{line, send, OrchestratorRuntime, SourceConfig, SystemRuntime, WorkCancel, WorkerMsg};
 
 pub const REBOOT_FAILED_TITLE: &str = "Reboot failed";
@@ -409,7 +409,9 @@ pub fn can_skip_apply_auth_ui(native_dnf: bool) -> bool {
     native_dnf || session_is_alive()
 }
 
-/// Whether Apply can skip our `--helper` auth prompt screen for this batch.
+/// Whether Apply can skip our `--helper` auth prompt screen for this batch,
+/// respecting fail-closed selective/non-live CLI fallback guards.
+///
 /// Only CLI `dnf` (`!native_dnf`) or non-download CLI `fwupdmgr` (`!native_fwupd`) need `--helper`;
 /// `rpm-ostree` talks to `rpm-ostreed` Polkit directly without `--helper`.
 pub fn apply_skips_helper_auth_ui(
@@ -417,33 +419,16 @@ pub fn apply_skips_helper_auth_ui(
     mode: ApplyMode,
     native_dnf: bool,
     native_fwupd: bool,
-) -> bool {
-    apply_skips_helper_auth_ui_with_partial(
-        packages,
-        mode,
-        native_dnf,
-        native_fwupd,
-        &BTreeSet::new(),
-    )
-}
-
-/// Whether Apply can skip our `--helper` auth prompt screen for this batch,
-/// respecting fail-closed selective/non-live CLI fallback guards.
-pub fn apply_skips_helper_auth_ui_with_partial(
-    packages: &[Package],
-    mode: ApplyMode,
-    native_dnf: bool,
-    native_fwupd: bool,
-    partial_sources: &BTreeSet<UpdateSource>,
+    scope: &ApplyScope,
 ) -> bool {
     if session_is_alive() {
         return true;
     }
     let needs_dnf_helper = !native_dnf
-        && dnf_cli_fallback_allowed(mode, partial_sources)
+        && dnf_cli_fallback_allowed(mode, scope)
         && packages.iter().any(|p| p.source == UpdateSource::Dnf);
     let needs_fw_helper = !native_fwupd
-        && fwupd_cli_fallback_allowed(mode, partial_sources)
+        && fwupd_cli_fallback_allowed(mode, scope)
         && packages.iter().any(|p| p.source == UpdateSource::Firmware);
     !(needs_dnf_helper || needs_fw_helper)
 }

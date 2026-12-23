@@ -46,11 +46,10 @@ use fedora_updater::model::{
 };
 use fedora_updater::orchestrator::{
     apply_skips_helper_auth_ui, can_skip_apply_auth_ui, can_skip_check_auth_ui,
-    check_requires_helper_auth, execute_apply_all, execute_apply_all_with_mode,
-    execute_apply_all_with_mode_and_config, execute_apply_all_with_options, execute_check_all,
-    execute_check_all_with_config, execute_load_history, execute_systemctl_reboot,
-    format_run_banner, run_apply_all_with, run_check_all_with, run_systemctl_reboot_with,
-    session_started_event, SourceConfig, WorkCancel, WorkerMsg, REBOOT_FAILED_TITLE,
+    check_requires_helper_auth, execute_apply, execute_check_all, execute_check_all_with_config,
+    execute_load_history, execute_systemctl_reboot, format_run_banner, run_apply_with,
+    run_check_all_with, run_systemctl_reboot_with, session_started_event, ApplyRequest,
+    ApplyScope, SourceConfig, WorkCancel, WorkerMsg, REBOOT_FAILED_TITLE,
     REBOOT_SPAWN_FAILED_TITLE,
 };
 use fedora_updater::presenter::{
@@ -197,17 +196,14 @@ impl FlowHarness {
         let packages = self.state.packages().to_vec();
         self.console.clear();
         self.dispatch(Event::StartApply);
-        let partial_sources = self.state.partial_apply_sources.clone();
+        let scope = ApplyScope::from_partial_sources(self.state.partial_apply_sources.clone());
         let (tx, rx) = async_channel::unbounded();
         let cancel = WorkCancel::new();
-        execute_apply_all_with_options(
+        execute_apply(
             &tx,
-            packages,
-            ApplyMode::Live,
+            ApplyRequest::new(packages, ApplyMode::Live, SourceConfig::all_enabled(), scope),
             rt,
             &cancel,
-            &SourceConfig::all_enabled(),
-            &partial_sources,
         );
         drop(tx);
         self.drain(&rx);
@@ -217,17 +213,14 @@ impl FlowHarness {
         self.console.clear();
         self.dispatch(Event::StartSelectiveApply { selected_ids, mode });
         let packages = self.state.packages().to_vec();
-        let partial_sources = self.state.partial_apply_sources.clone();
+        let scope = ApplyScope::from_partial_sources(self.state.partial_apply_sources.clone());
         let (tx, rx) = async_channel::unbounded();
         let cancel = WorkCancel::new();
-        execute_apply_all_with_options(
+        execute_apply(
             &tx,
-            packages,
-            mode,
+            ApplyRequest::new(packages, mode, SourceConfig::all_enabled(), scope),
             rt,
             &cancel,
-            &SourceConfig::all_enabled(),
-            &partial_sources,
         );
         drop(tx);
         self.drain(&rx);
@@ -1098,11 +1091,11 @@ fn apply_total_failures_surface_actionable_reasons_and_preserve_console() {
 
 #[test]
 fn apply_empty_package_list_and_polkit_denied_retry_apply() {
-    // 1) Empty package list passed straight to execute_apply_all emits clean Fail without session.
+    // 1) Empty package list passed straight to execute_apply emits clean Fail without session.
     let rt_empty = FakeRuntime::new();
     let (tx, rx) = async_channel::unbounded();
     let mut h_empty = FlowHarness::default();
-    execute_apply_all(&tx, vec![], &rt_empty, &WorkCancel::new());
+    execute_apply(&tx, ApplyRequest::full_live(vec![]), &rt_empty, &WorkCancel::new());
     drop(tx);
     h_empty.drain(&rx);
     assert_eq!(rt_empty.ensure_session_calls(), 0);
@@ -1261,7 +1254,7 @@ fn stop_before_install_vs_stop_during_rpm_apply() {
     let mut h_dl = FlowHarness::ready(initial_pkgs());
     h_dl.dispatch(Event::StartApply);
     let (tx_dl, rx_dl) = async_channel::unbounded();
-    let cancel_dl = run_apply_all_with(tx_dl, h_dl.state.packages().to_vec(), rt_dl);
+    let cancel_dl = run_apply_with(tx_dl, ApplyRequest::full_live(h_dl.state.packages().to_vec()), rt_dl);
 
     hit_dl_rx.recv_timeout(Duration::from_secs(5)).expect("reached download line");
     h_dl.drain(&rx_dl);
@@ -1326,7 +1319,7 @@ fn stop_before_install_vs_stop_during_rpm_apply() {
     let mut h_ap = FlowHarness::ready(initial_pkgs());
     h_ap.dispatch(Event::StartApply);
     let (tx_ap, rx_ap) = async_channel::unbounded();
-    let cancel_ap = run_apply_all_with(tx_ap, h_ap.state.packages().to_vec(), rt_ap);
+    let cancel_ap = run_apply_with(tx_ap, ApplyRequest::full_live(h_ap.state.packages().to_vec()), rt_ap);
 
     hit_ap_rx.recv_timeout(Duration::from_secs(5)).expect("reached apply transaction line");
     h_ap.drain(&rx_ap);
@@ -1994,7 +1987,7 @@ fn native_flatpak_transaction_cancel_and_cli_fallback() {
     h_cancel.dispatch(Event::StartApply);
     let (tx, rx) = async_channel::unbounded();
     let cancel_token = WorkCancel::new();
-    execute_apply_all(&tx, pkgs.clone(), &rt_cancel, &cancel_token);
+    execute_apply(&tx, ApplyRequest::full_live(pkgs.clone()), &rt_cancel, &cancel_token);
     drop(tx);
     h_cancel.drain(&rx);
 
@@ -2359,7 +2352,12 @@ fn native_dnf5daemon_goal_cancel_during_download_and_cli_fallback() {
     h_cancel.dispatch(Event::StartApply);
     let (tx, rx) = async_channel::unbounded();
     let cancel_token = WorkCancel::new();
-    execute_apply_all_with_mode(&tx, one_dnf.clone(), ApplyMode::Live, &rt_cancel, &cancel_token);
+    execute_apply(
+        &tx,
+        ApplyRequest::full_live(one_dnf.clone()),
+        &rt_cancel,
+        &cancel_token,
+    );
     drop(tx);
     h_cancel.drain(&rx);
 
@@ -2844,13 +2842,11 @@ fn apply_honors_disabled_source_config() {
     h.dispatch(Event::StartApply);
     let (tx, rx) = async_channel::unbounded();
     let cancel = WorkCancel::new();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx,
-        vec![bash, fw],
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(vec![bash, fw], ApplyMode::Live, cfg.clone()),
         &rt,
         &cancel,
-        &cfg,
     );
     drop(tx);
     h.drain(&rx);
@@ -2960,13 +2956,12 @@ fn homebrew_zero_auth_check_and_selective_apply_stream_progress_and_envs() {
 
     let (tx2, rx2) = async_channel::unbounded();
     let cancel2 = WorkCancel::new();
-    execute_apply_all_with_mode_and_config(
+    let scope2 = ApplyScope::from_partial_sources(h.state.partial_apply_sources.clone());
+    execute_apply(
         &tx2,
-        selected_packages,
-        ApplyMode::Live,
+        ApplyRequest::new(selected_packages, ApplyMode::Live, cfg.clone(), scope2),
         &rt,
         &cancel2,
-        &cfg,
     );
     drop(tx2);
     h.drain(&rx2);
@@ -3048,13 +3043,11 @@ fn homebrew_download_only_fetches_and_offline_on_reboot_skips_cleanly() {
     ));
     let (tx, rx) = async_channel::unbounded();
     let cancel = WorkCancel::new();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx,
-        vec![pkg.clone()],
-        ApplyMode::DownloadOnly,
+        ApplyRequest::full_with_mode_and_config(vec![pkg.clone()], ApplyMode::DownloadOnly, cfg.clone()),
         &rt_dl,
         &cancel,
-        &cfg,
     );
     drop(tx);
     h_dl.drain(&rx);
@@ -3084,13 +3077,11 @@ fn homebrew_download_only_fetches_and_offline_on_reboot_skips_cleanly() {
     ));
     let (tx2, rx2) = async_channel::unbounded();
     let cancel2 = WorkCancel::new();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx2,
-        vec![pkg],
-        ApplyMode::OfflineOnReboot,
+        ApplyRequest::full_with_mode_and_config(vec![pkg], ApplyMode::OfflineOnReboot, cfg.clone()),
         &rt_off,
         &cancel2,
-        &cfg,
     );
     drop(tx2);
     h_off.drain(&rx2);
@@ -3152,13 +3143,11 @@ fn homebrew_apply_honors_work_cancel() {
         session_started_purpose(&h.state.phase).unwrap(),
     ));
     let (tx, rx) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx,
-        vec![pkg],
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(vec![pkg], ApplyMode::Live, cfg.clone()),
         &rt,
         &cancel,
-        &cfg,
     );
     drop(tx);
     h.drain(&rx);
@@ -3285,13 +3274,11 @@ fn homebrew_soft_errors_and_partial_failure_isolate_cleanly() {
     ));
     let (tx3, rx3) = async_channel::unbounded();
     let cancel3 = WorkCancel::new();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx3,
-        vec![rg, fd],
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(vec![rg, fd], ApplyMode::Live, cfg.clone()),
         &rt_fail,
         &cancel3,
-        &cfg,
     );
     drop(tx3);
     h_fail.drain(&rx3);
@@ -3417,13 +3404,12 @@ fn gnome_extensions_zero_auth_check_and_selective_apply_surface_relogin_without_
 
     let (tx2, rx2) = async_channel::unbounded();
     let cancel2 = WorkCancel::new();
-    execute_apply_all_with_mode_and_config(
+    let scope2 = ApplyScope::from_partial_sources(h.state.partial_apply_sources.clone());
+    execute_apply(
         &tx2,
-        selected,
-        ApplyMode::Live,
+        ApplyRequest::new(selected, ApplyMode::Live, cfg.clone(), scope2),
         &rt,
         &cancel2,
-        &cfg,
     );
     drop(tx2);
     h.drain(&rx2);
@@ -3500,13 +3486,11 @@ fn gnome_extensions_partial_failure_isolates_successful_and_cancelled_items() {
     ));
     let (tx, rx) = async_channel::unbounded();
     let cancel = WorkCancel::new();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx,
-        vec![blur, caffeine],
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(vec![blur, caffeine], ApplyMode::Live, cfg.clone()),
         &rt,
         &cancel,
-        &cfg,
     );
     drop(tx);
     h.drain(&rx);
@@ -3631,13 +3615,11 @@ fn gnome_extensions_soft_error_mode_skips_disabled_pref_and_work_cancel() {
         ));
         let (tx_m, rx_m) = async_channel::unbounded();
         let cancel_m = WorkCancel::new();
-        execute_apply_all_with_mode_and_config(
+        execute_apply(
             &tx_m,
-            vec![ext.clone()],
-            mode,
+            ApplyRequest::full_with_mode_and_config(vec![ext.clone()], mode, cfg.clone()),
             &rt_mode,
             &cancel_m,
-            &cfg,
         );
         drop(tx_m);
         h_mode.drain(&rx_m);
@@ -3685,13 +3667,11 @@ fn gnome_extensions_soft_error_mode_skips_disabled_pref_and_work_cancel() {
         session_started_purpose(&h_cancel.state.phase).unwrap(),
     ));
     let (tx_c, rx_c) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_c,
-        vec![ext, ext2],
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(vec![ext, ext2], ApplyMode::Live, cfg.clone()),
         &rt_cancel,
         &cancel_apply,
-        &cfg,
     );
     drop(tx_c);
     h_cancel.drain(&rx_c);
@@ -3817,7 +3797,13 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
     ));
 
     // 4) Staged rpm-ostree upgrade streams progress hints, skips --helper, and sets needs_reboot = true.
-    assert!(apply_skips_helper_auth_ui(&packages, ApplyMode::Live, false, false));
+    assert!(apply_skips_helper_auth_ui(
+        &packages,
+        ApplyMode::Live,
+        false,
+        false,
+        &ApplyScope::Full,
+    ));
     let rt_apply = FakeRuntime::new();
     rt_apply.set_ostree_booted(true);
     rt_apply.set_rpm_ostree_binary(Some(RPM_OSTREE_DEFAULT_PATH.into()));
@@ -3833,13 +3819,11 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
         session_started_purpose(&h_apply.state.phase).unwrap(),
     ));
     let (tx_a, rx_a) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_a,
-        packages.clone(),
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(packages.clone(), ApplyMode::Live, cfg.clone()),
         &rt_apply,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_a);
     h_apply.drain(&rx_a);
@@ -3874,13 +3858,15 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
         session_started_purpose(&h_offline.state.phase).unwrap(),
     ));
     let (tx_o, rx_o) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_o,
-        packages.clone(),
-        ApplyMode::OfflineOnReboot,
+        ApplyRequest::full_with_mode_and_config(
+            packages.clone(),
+            ApplyMode::OfflineOnReboot,
+            cfg.clone(),
+        ),
         &rt_offline,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_o);
     h_offline.drain(&rx_o);
@@ -3910,13 +3896,15 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
         session_started_purpose(&h_dl.state.phase).unwrap(),
     ));
     let (tx_d, rx_d) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_d,
-        packages.clone(),
-        ApplyMode::DownloadOnly,
+        ApplyRequest::full_with_mode_and_config(
+            packages.clone(),
+            ApplyMode::DownloadOnly,
+            cfg.clone(),
+        ),
         &rt_dl,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_d);
     h_dl.drain(&rx_d);
@@ -3957,13 +3945,11 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
         session_started_purpose(&h_cancel.state.phase).unwrap(),
     ));
     let (tx_c, rx_c) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_c,
-        packages.clone(),
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(packages.clone(), ApplyMode::Live, cfg.clone()),
         &rt_cancel,
         &cancel,
-        &cfg,
     );
     drop(tx_c);
     h_cancel.drain(&rx_c);
@@ -3986,13 +3972,11 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
         session_started_purpose(&h_err.state.phase).unwrap(),
     ));
     let (tx_e, rx_e) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_e,
-        packages,
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(packages, ApplyMode::Live, cfg.clone()),
         &rt_err,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_e);
     h_err.drain(&rx_e);
@@ -4254,7 +4238,17 @@ fn containers_selective_unprivileged_apply_streams_logs_and_keeps_needs_reboot_f
         .filter(|p| p.name == "arch-dev" || p.name == "fedora-toolbox-43")
         .collect();
     assert_eq!(selected.len(), 2);
-    assert!(apply_skips_helper_auth_ui(&selected, ApplyMode::Live, false, false));
+    let container_partial = ApplyScope::Partial(std::collections::BTreeSet::from([
+        UpdateSource::Distrobox,
+        UpdateSource::Toolbx,
+    ]));
+    assert!(apply_skips_helper_auth_ui(
+        &selected,
+        ApplyMode::Live,
+        false,
+        false,
+        &container_partial,
+    ));
 
     rt.push_local_fixture(
         DISTROBOX_DEFAULT_PATH,
@@ -4276,13 +4270,11 @@ fn containers_selective_unprivileged_apply_streams_logs_and_keeps_needs_reboot_f
         session_started_purpose(&apply_h.state.phase).unwrap(),
     ));
     let (tx_a, rx_a) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_a,
-        selected,
-        ApplyMode::Live,
+        ApplyRequest::new(selected, ApplyMode::Live, cfg.clone(), container_partial),
         &rt,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_a);
     apply_h.drain(&rx_a);
@@ -4392,13 +4384,11 @@ fn containers_failure_isolation_mode_skips_and_work_cancel() {
         session_started_purpose(&h_partial.state.phase).unwrap(),
     ));
     let (tx_p, rx_p) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_p,
-        partial_pkgs,
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(partial_pkgs, ApplyMode::Live, cfg.clone()),
         &rt_partial,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_p);
     h_partial.drain(&rx_p);
@@ -4448,13 +4438,11 @@ fn containers_failure_isolation_mode_skips_and_work_cancel() {
         session_started_purpose(&h_fail.state.phase).unwrap(),
     ));
     let (tx_f, rx_f) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_f,
-        fail_pkgs,
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(fail_pkgs, ApplyMode::Live, cfg.clone()),
         &rt_all_fail,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_f);
     h_fail.drain(&rx_f);
@@ -4480,13 +4468,11 @@ fn containers_failure_isolation_mode_skips_and_work_cancel() {
             session_started_purpose(&h_skip.state.phase).unwrap(),
         ));
         let (tx_s, rx_s) = async_channel::unbounded();
-        execute_apply_all_with_mode_and_config(
+        execute_apply(
             &tx_s,
-            skip_pkgs,
-            mode,
+            ApplyRequest::full_with_mode_and_config(skip_pkgs, mode, cfg.clone()),
             &rt_skip,
             &WorkCancel::new(),
-            &cfg,
         );
         drop(tx_s);
         h_skip.drain(&rx_s);
@@ -4537,13 +4523,11 @@ fn containers_failure_isolation_mode_skips_and_work_cancel() {
         session_started_purpose(&h_cancel.state.phase).unwrap(),
     ));
     let (tx_k, rx_k) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_k,
-        cancel_pkgs,
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(cancel_pkgs, ApplyMode::Live, cfg.clone()),
         &rt_cancel,
         &cancel,
-        &cfg,
     );
     drop(tx_k);
     h_cancel.drain(&rx_k);
@@ -4654,7 +4638,17 @@ fn toolchains_check_selective_apply_and_zero_helper_isolation() {
         })
         .collect();
     assert_eq!(selected.len(), 4);
-    assert!(apply_skips_helper_auth_ui(&selected, ApplyMode::Live, false, false));
+    let toolchain_partial = ApplyScope::Partial(std::collections::BTreeSet::from([
+        UpdateSource::Rustup,
+        UpdateSource::Mise,
+    ]));
+    assert!(apply_skips_helper_auth_ui(
+        &selected,
+        ApplyMode::Live,
+        false,
+        false,
+        &toolchain_partial,
+    ));
 
     rt.push_local_fixture(
         rustup_bin,
@@ -4685,13 +4679,11 @@ fn toolchains_check_selective_apply_and_zero_helper_isolation() {
         session_started_purpose(&apply_h.state.phase).unwrap(),
     ));
     let (tx_a, rx_a) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_a,
-        selected,
-        ApplyMode::Live,
+        ApplyRequest::new(selected, ApplyMode::Live, cfg.clone(), toolchain_partial),
         &rt,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_a);
     apply_h.drain(&rx_a);
@@ -4840,13 +4832,11 @@ fn toolchains_edge_cases_rpm_rustup_soft_error_mode_skips_and_cancel() {
             session_started_purpose(&h_skip.state.phase).unwrap(),
         ));
         let (tx_s, rx_s) = async_channel::unbounded();
-        execute_apply_all_with_mode_and_config(
+        execute_apply(
             &tx_s,
-            sample_pkgs.clone(),
-            mode,
+            ApplyRequest::full_with_mode_and_config(sample_pkgs.clone(), mode, cfg.clone()),
             &rt_skip,
             &WorkCancel::new(),
-            &cfg,
         );
         drop(tx_s);
         h_skip.drain(&rx_s);
@@ -4884,13 +4874,11 @@ fn toolchains_edge_cases_rpm_rustup_soft_error_mode_skips_and_cancel() {
         session_started_purpose(&h_cancel.state.phase).unwrap(),
     ));
     let (tx_k, rx_k) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_k,
-        sample_pkgs,
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(sample_pkgs, ApplyMode::Live, cfg.clone()),
         &rt_cancel,
         &cancel,
-        &cfg,
     );
     drop(tx_k);
     h_cancel.drain(&rx_k);
@@ -5035,7 +5023,7 @@ fn custom_hooks_check_apply_cancel_and_never_touch_privileged_helper() {
     use fedora_updater::backend::hooks::CustomHook;
     use fedora_updater::model::UpdateSource;
     use fedora_updater::orchestrator::{
-        execute_apply_all_with_mode_and_config, execute_check_all_with_config, SourceConfig,
+        execute_apply, execute_check_all_with_config, ApplyRequest, ApplyScope, SourceConfig,
         WorkCancel,
     };
 
@@ -5160,13 +5148,16 @@ fn custom_hooks_check_apply_cancel_and_never_touch_privileged_helper() {
         session_started_purpose(&h_apply.state.phase).unwrap(),
     ));
     let (tx_a, rx_a) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_a,
-        first_only,
-        ApplyMode::Live,
+        ApplyRequest::new(
+            first_only,
+            ApplyMode::Live,
+            cfg.clone(),
+            ApplyScope::Partial(std::collections::BTreeSet::from([UpdateSource::CustomHook])),
+        ),
         &rt,
         &WorkCancel::new(),
-        &cfg,
     );
     drop(tx_a);
     h_apply.drain(&rx_a);
@@ -5207,13 +5198,11 @@ fn custom_hooks_check_apply_cancel_and_never_touch_privileged_helper() {
         session_started_purpose(&h_cancel.state.phase).unwrap(),
     ));
     let (tx_k, rx_k) = async_channel::unbounded();
-    execute_apply_all_with_mode_and_config(
+    execute_apply(
         &tx_k,
-        pkgs,
-        ApplyMode::Live,
+        ApplyRequest::full_with_mode_and_config(pkgs, ApplyMode::Live, cfg.clone()),
         &rt_cancel,
         &cancel,
-        &cfg,
     );
     drop(tx_k);
     h_cancel.drain(&rx_k);

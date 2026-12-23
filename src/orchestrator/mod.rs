@@ -21,11 +21,8 @@ use crate::run_log::RunLogEntry;
 use crate::state::Event as StateEvent;
 
 pub use apply::{
-    dnf_cli_fallback_allowed, execute_apply_all, execute_apply_all_with_mode,
-    execute_apply_all_with_mode_and_config, execute_apply_all_with_options,
-    fwupd_cli_fallback_allowed, run_apply_all, run_apply_all_with, run_apply_all_with_mode,
-    run_apply_all_with_mode_and_config, run_apply_all_with_options,
-    run_apply_all_with_runtime_mode, summarize_apply_failure,
+    dnf_cli_fallback_allowed, execute_apply, fwupd_cli_fallback_allowed, run_apply, run_apply_with,
+    summarize_apply_failure, ApplyRequest, ApplyScope,
 };
 pub use check::{
     execute_check_all, execute_check_all_with_config, run_check_all, run_check_all_with,
@@ -37,12 +34,11 @@ pub use config::{
     probe_source_availability_with, HostBinaryPaths, SourceAvailability, SourceConfig,
 };
 pub use lifecycle::{
-    apply_skips_helper_auth_ui, apply_skips_helper_auth_ui_with_partial, can_skip_apply_auth_ui,
-    can_skip_auth_ui, can_skip_check_auth_ui, check_requires_helper_auth, discover_cleanup,
-    discover_cleanup_with, execute_load_history, execute_systemctl_reboot, load_history_system,
-    reboot_failure_detail, release_privileges, run_cleanup, run_cleanup_with,
-    run_systemctl_reboot, run_systemctl_reboot_with, session_started_event, CleanupRunOutcome,
-    REBOOT_FAILED_TITLE, REBOOT_SPAWN_FAILED_TITLE,
+    apply_skips_helper_auth_ui, can_skip_apply_auth_ui, can_skip_auth_ui, can_skip_check_auth_ui,
+    check_requires_helper_auth, discover_cleanup, discover_cleanup_with, execute_load_history,
+    execute_systemctl_reboot, load_history_system, reboot_failure_detail, release_privileges,
+    run_cleanup, run_cleanup_with, run_systemctl_reboot, run_systemctl_reboot_with,
+    session_started_event, CleanupRunOutcome, REBOOT_FAILED_TITLE, REBOOT_SPAWN_FAILED_TITLE,
 };
 pub use runtime::{NativeOutcome, OrchestratorRuntime, SystemRuntime};
 

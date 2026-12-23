@@ -596,31 +596,36 @@ use super::*;
             std::slice::from_ref(&ostree_pkg),
             ApplyMode::Live,
             false,
-            false
+            false,
+            &ApplyScope::Full,
         ));
         assert!(apply_skips_helper_auth_ui(
             &[ostree_pkg.clone(), fw_pkg.clone()],
             ApplyMode::Live,
             false,
-            true
+            true,
+            &ApplyScope::Full,
         ));
         assert!(!apply_skips_helper_auth_ui(
             &[ostree_pkg.clone(), fw_pkg.clone()],
             ApplyMode::Live,
             false,
-            false
+            false,
+            &ApplyScope::Full,
         ) || crate::privilege::session_is_alive());
         assert!(apply_skips_helper_auth_ui(
             &[ostree_pkg, fw_pkg],
             ApplyMode::DownloadOnly,
             false,
-            false
+            false,
+            &ApplyScope::Full,
         ));
         assert!(apply_skips_helper_auth_ui(
             &[dnf_pkg],
             ApplyMode::Live,
             true,
-            false
+            false,
+            &ApplyScope::Full,
         ));
     }
 
@@ -629,17 +634,18 @@ use super::*;
         let dnf_pkg = Package::new_dnf("openssl", "x86_64", "3.2", "updates");
         let mut fw_pkg = Package::new_dnf("UEFI dbx", "", "20241101", "fwupd");
         fw_pkg.source = UpdateSource::Firmware;
-        let empty = BTreeSet::new();
-        let partial_dnf = BTreeSet::from([UpdateSource::Dnf]);
-        let partial_fw = BTreeSet::from([UpdateSource::Firmware]);
+        let full = ApplyScope::from_partial_sources(BTreeSet::new());
+        assert_eq!(full, ApplyScope::Full);
+        let partial_dnf = ApplyScope::from_partial_sources(BTreeSet::from([UpdateSource::Dnf]));
+        let partial_fw = ApplyScope::from_partial_sources(BTreeSet::from([UpdateSource::Firmware]));
 
         // Pure DNF fallback rules.
-        assert!(dnf_cli_fallback_allowed(ApplyMode::Live, &empty));
-        assert!(dnf_cli_fallback_allowed(ApplyMode::LiveAndReboot, &empty));
-        assert!(!dnf_cli_fallback_allowed(ApplyMode::DownloadOnly, &empty));
+        assert!(dnf_cli_fallback_allowed(ApplyMode::Live, &full));
+        assert!(dnf_cli_fallback_allowed(ApplyMode::LiveAndReboot, &full));
+        assert!(!dnf_cli_fallback_allowed(ApplyMode::DownloadOnly, &full));
         assert!(!dnf_cli_fallback_allowed(
             ApplyMode::OfflineOnReboot,
-            &empty
+            &full
         ));
         for mode in [
             ApplyMode::Live,
@@ -655,13 +661,13 @@ use super::*;
         }
 
         // Pure Firmware fallback rules.
-        assert!(fwupd_cli_fallback_allowed(ApplyMode::Live, &empty));
-        assert!(fwupd_cli_fallback_allowed(ApplyMode::LiveAndReboot, &empty));
+        assert!(fwupd_cli_fallback_allowed(ApplyMode::Live, &full));
+        assert!(fwupd_cli_fallback_allowed(ApplyMode::LiveAndReboot, &full));
         assert!(fwupd_cli_fallback_allowed(
             ApplyMode::OfflineOnReboot,
-            &empty
+            &full
         ));
-        assert!(!fwupd_cli_fallback_allowed(ApplyMode::DownloadOnly, &empty));
+        assert!(!fwupd_cli_fallback_allowed(ApplyMode::DownloadOnly, &full));
         for mode in [
             ApplyMode::Live,
             ApplyMode::LiveAndReboot,
@@ -677,22 +683,24 @@ use super::*;
             std::slice::from_ref(&dnf_pkg),
             ApplyMode::DownloadOnly,
             false,
-            false
+            false,
+            &full,
         ));
         assert!(apply_skips_helper_auth_ui(
             std::slice::from_ref(&dnf_pkg),
             ApplyMode::OfflineOnReboot,
             false,
-            false
+            false,
+            &full,
         ));
-        assert!(apply_skips_helper_auth_ui_with_partial(
+        assert!(apply_skips_helper_auth_ui(
             std::slice::from_ref(&dnf_pkg),
             ApplyMode::Live,
             false,
             false,
             &partial_dnf
         ));
-        assert!(apply_skips_helper_auth_ui_with_partial(
+        assert!(apply_skips_helper_auth_ui(
             std::slice::from_ref(&fw_pkg),
             ApplyMode::Live,
             false,
@@ -704,7 +712,8 @@ use super::*;
                 std::slice::from_ref(&dnf_pkg),
                 ApplyMode::Live,
                 false,
-                false
+                false,
+                &full,
             ) || crate::privilege::session_is_alive()
         );
         assert!(
@@ -712,7 +721,8 @@ use super::*;
                 std::slice::from_ref(&dnf_pkg),
                 ApplyMode::LiveAndReboot,
                 false,
-                false
+                false,
+                &full,
             ) || crate::privilege::session_is_alive()
         );
         assert!(
@@ -720,7 +730,8 @@ use super::*;
                 std::slice::from_ref(&fw_pkg),
                 ApplyMode::Live,
                 false,
-                false
+                false,
+                &full,
             ) || crate::privilege::session_is_alive()
         );
     }
@@ -966,13 +977,11 @@ use super::*;
         assert_eq!(rt.helper_calls.load(Ordering::SeqCst), 0);
 
         let (tx2, rx2) = async_channel::unbounded();
-        execute_apply_all_with_mode_and_config(
+        execute_apply(
             &tx2,
-            checked_pkgs,
-            ApplyMode::Live,
+            ApplyRequest::full_with_mode_and_config(checked_pkgs, ApplyMode::Live, cfg),
             &rt,
             &cancel,
-            &cfg,
         );
         let mut apply_done = false;
         let mut hook_apply_ok = false;
@@ -1105,7 +1114,12 @@ use super::*;
         assert_eq!(dnf_meta.updates_repomd_ts, Some(1_796_693_035));
 
         let (tx2, rx2) = async_channel::unbounded();
-        execute_apply_all_with_mode_and_config(&tx2, discovered, ApplyMode::Live, &rt, &cancel, &cfg);
+        execute_apply(
+            &tx2,
+            ApplyRequest::full_with_mode_and_config(discovered, ApplyMode::Live, cfg),
+            &rt,
+            &cancel,
+        );
         let mut apply_log: Option<RunLogEntry> = None;
         while let Ok(msg) = rx2.try_recv() {
             if let WorkerMsg::RunLogRecorded(entry) = msg {

@@ -19,8 +19,8 @@ use fedora_updater::model::{
     total_download_bytes, IdleScreen, PackageStatus, RetryAction, RunPass, UpdateSource,
 };
 use fedora_updater::orchestrator::{
-    execute_apply_all, execute_check_all, execute_systemctl_reboot, run_apply_all_with,
-    session_started_event, WorkerMsg, WorkCancel, REBOOT_FAILED_TITLE,
+    execute_apply, execute_check_all, execute_systemctl_reboot, run_apply_with,
+    session_started_event, ApplyRequest, WorkCancel, WorkerMsg, REBOOT_FAILED_TITLE,
 };
 use fedora_updater::presenter::{
     done_header_subtitle, fail_retry_label, idle_chrome, run_heading, soft_error_banner_title,
@@ -129,7 +129,7 @@ impl PipelineHarness {
         self.dispatch(Event::StartApply);
         let (tx, rx) = async_channel::unbounded();
         let cancel = WorkCancel::new();
-        execute_apply_all(&tx, packages, rt, &cancel);
+        execute_apply(&tx, ApplyRequest::full_live(packages), rt, &cancel);
         drop(tx);
         self.drain(&rx);
     }
@@ -559,7 +559,7 @@ fn e2e_journey_3_auth_denied_stale_list_refresh_apply_and_mid_install_stop_recov
     h.dispatch(Event::StartApply);
     assert!(!h.state.apply_when_ready);
     let (tx, rx) = async_channel::unbounded();
-    let cancel = run_apply_all_with(tx, apply_pkgs, rt.clone());
+    let cancel = run_apply_with(tx, ApplyRequest::full_live(apply_pkgs), rt.clone());
 
     gate.wait_until_reached(Duration::from_secs(5));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
