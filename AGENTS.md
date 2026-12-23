@@ -22,7 +22,7 @@ Single multi-call Rust binary (`fedora-updater` GNOME/GTK4/Libadwaita GUI and `f
   - `src/presenter.rs` — view-model projection from `AppState` to UI state.
   - `src/console.rs` — streaming console output buffer and deltas.
 - **Execution & backends:**
-  - `src/orchestrator.rs` — check/apply/history/release-upgrade workflow execution (`OrchestratorRuntime`).
+  - `src/orchestrator/` — check/apply/history/cleanup workflow submodules (`mod.rs`, `apply.rs`, `check.rs`, `config.rs`, `lifecycle.rs`, `runtime.rs`, `tests.rs`; `OrchestratorRuntime`).
   - `src/release_upgrade.rs` — Fedora release-upgrade flow.
   - `src/backend/` — per-source backends declared in `src/backend/mod.rs` (native D-Bus/library clients and CLI parsers, including `dnf_dbus.rs`, `flatpak.rs` via runtime `dlopen` of `libflatpak.so.0`, `fwupd_dbus.rs`, `logind.rs`, and user-space/opt-in backends).
 - **Privilege boundary:**
@@ -30,7 +30,7 @@ Single multi-call Rust binary (`fedora-updater` GNOME/GTK4/Libadwaita GUI and `f
   - `src/helper_mode.rs` — `--helper` entrypoint executed under `pkexec`.
   - `src/privilege/` — `session.rs` / `pool.rs` managing helper sessions.
 - **GTK4 / Libadwaita UI:**
-  - `src/ui/` — GTK4/Libadwaita UI modules declared in `src/ui/mod.rs`, driven by the `window.blp` Blueprint template, `window.rs` controller, `prefs.rs` XDG JSON persistence, and `preview.rs` offline preview presets.
+  - `src/ui/` — GTK4/Libadwaita UI modules declared in `src/ui/mod.rs`, driven by the `window.blp` Blueprint template, `window/` controller submodules (`mod.rs`, `widgets.rs`, `dispatch.rs`, `render.rs`, `monitors.rs`, `tests.rs`), `prefs.rs` XDG JSON persistence, and `preview.rs` offline preview presets.
   - `src/style.css` — Libadwaita stylesheet.
 
 ## Non-Negotiable Invariants

@@ -217,7 +217,14 @@ src/
 ├── lib.rs                 Library crate root
 ├── model.rs               Domain types (Package, PackageAdvisory, SourceCategory, UpdateSource, ApplyMode, Stopwatch)
 ├── state.rs               Pure state machine (AppState, Phase, RunningState, reduce)
-├── orchestrator.rs        Sequential check/apply/history pipelines, native-first + fallback, cancellation
+├── orchestrator/
+│   ├── mod.rs             Public orchestrator exports, WorkerMsg, WorkCancel & cancellation generation
+│   ├── apply.rs           Sequential apply pipelines, native-first + fail-closed fallback guards
+│   ├── check.rs           Sequential check discovery pipelines & progress reporting
+│   ├── config.rs          Host binary paths, SourceConfig & SourceAvailability probing
+│   ├── lifecycle.rs       Auth-UI skip policy, history, cleanup discovery/run & reboot helpers
+│   ├── runtime.rs         OrchestratorRuntime trait & SystemRuntime implementation
+│   └── tests.rs           Offline orchestrator unit & workflow tests
 ├── presenter.rs           Pure UI copy, badge formatting, counts, and status helpers
 ├── console.rs             Bounded console log buffer & incremental UI deltas
 ├── release_upgrade.rs     Fedora release-upgrade availability detection
@@ -248,7 +255,13 @@ src/
 └── ui/
     ├── mod.rs             UI module exports
     ├── window.blp         Declarative Libadwaita / Blueprint layout compiled via build.rs
-    ├── window.rs          Main window controller, actions, shortcuts & reactive state rendering
+    ├── window/
+    │   ├── mod.rs         Main window build(), actions, shortcuts, breakpoints, prefs & view wiring
+    │   ├── widgets.rs     GtkBuilder widget extraction, ApplyMode menu, theme binding & Widgets::for_test()
+    │   ├── dispatch.rs    State dispatch(), check/apply/stop controllers, worker messages & console drawer
+    │   ├── render.rs      Pure state-to-widget rendering, phase chrome, filters & inspector/sidebar sync
+    │   ├── monitors.rs    Reboot inhibitor monitor, cleanup/history/capability/release probes & notifications
+    │   └── tests.rs       Headless GTK4/Libadwaita widget, row, window & dialog E2E test suite
     ├── sidebar.rs         Observatory sidebar (source filters, view switcher, live sparkline, execution queue)
     ├── queue_list.rs      Virtualized GtkListView package queue & selective checkbox bindings
     ├── inspector.rs       Slide-out Package Inspector (CVE/RHBZ advisories, severity, version & size deltas)
