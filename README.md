@@ -168,8 +168,8 @@ fedora-updater --helper  → allowlisted privileged helper (launched via pkexec 
 For local testing without Polkit elevation (unprivileged GUI-side dev/test knobs only — never read inside `--helper`; see [`SECURITY.md`](SECURITY.md) for the full threat model):
 
 ```bash
-export FEDORA_UPDATER_HELPER_DIRECT=1   # run --helper without pkexec
-# Optional explicit path override (still invokes --helper):
+export FEDORA_UPDATER_HELPER_DIRECT=1   # run --helper directly without pkexec
+# Optional explicit path override (honored only in direct non-pkexec mode; ignored under pkexec):
 export FEDORA_UPDATER_HELPER=/path/to/fedora-updater
 ```
 

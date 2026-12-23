@@ -64,18 +64,29 @@ pub enum SessionEvent {
 /// Path of the multi-call binary used for helper mode.
 ///
 /// Order:
-/// 1. `FEDORA_UPDATER_HELPER` — explicit non-empty dev/test override
+/// 1. `FEDORA_UPDATER_HELPER` — explicit non-empty dev/test override, honored **only**
+///    when unprivileged direct mode (`FEDORA_UPDATER_HELPER_DIRECT` or
+///    `FEDORA_UPDATER_TEST_MODE`) is active; ignored unconditionally during `pkexec` elevation
 /// 2. `/usr/bin/fedora-updater` — verified root-owned, non-group/world-writable
 ///    system install (binds `pkexec` to `dev.fedora.Updater.policy`)
 /// 3. `current_exe()` — portable standalone fallback when no system install exists
 /// 4. `"fedora-updater"` — last-resort PATH fallback
 pub fn helper_path() -> PathBuf {
+    helper_path_for(is_direct_helper_mode())
+}
+
+fn is_direct_helper_mode() -> bool {
+    std::env::var_os("FEDORA_UPDATER_HELPER_DIRECT").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("FEDORA_UPDATER_TEST_MODE").is_some_and(|v| !v.is_empty())
+}
+
+fn helper_path_for(direct: bool) -> PathBuf {
     let override_path = std::env::var_os("FEDORA_UPDATER_HELPER")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let trusted_usr_bin = is_trusted_root_binary(Path::new(SYSTEM_HELPER_PATH));
     let current_exe = std::env::current_exe().ok().filter(|p| p.exists());
-    helper_path_with(override_path, current_exe, trusted_usr_bin)
+    helper_path_with(override_path, direct, current_exe, trusted_usr_bin)
 }
 
 fn is_trusted_root_binary(path: &Path) -> bool {
@@ -91,11 +102,14 @@ fn metadata_is_trusted_root_binary(is_file: bool, uid: u32, mode: u32) -> bool {
 
 fn helper_path_with(
     override_path: Option<PathBuf>,
+    allow_override: bool,
     current_exe: Option<PathBuf>,
     trusted_usr_bin: bool,
 ) -> PathBuf {
-    if let Some(p) = override_path {
-        return p;
+    if allow_override {
+        if let Some(p) = override_path {
+            return p;
+        }
     }
     if trusted_usr_bin {
         return PathBuf::from(SYSTEM_HELPER_PATH);
@@ -117,9 +131,8 @@ impl PrivilegedSession {
     /// Start helper via `pkexec <self> --helper`, or directly when
     /// `FEDORA_UPDATER_HELPER_DIRECT=1` / `FEDORA_UPDATER_TEST_MODE=1`.
     pub fn start() -> Result<Self, SessionError> {
-        let path = helper_path();
-        let direct = std::env::var_os("FEDORA_UPDATER_HELPER_DIRECT").is_some()
-            || std::env::var_os("FEDORA_UPDATER_TEST_MODE").is_some();
+        let direct = is_direct_helper_mode();
+        let path = helper_path_for(direct);
         Self::start_with(&path, direct)
     }
 
@@ -525,33 +538,55 @@ mod tests {
 
     #[test]
     fn helper_path_respects_env() {
-        // Explicit override always wins.
+        // Explicit override wins ONLY in unprivileged direct/test mode (`allow_override = true`).
         assert_eq!(
             helper_path_with(
                 Some(PathBuf::from("/tmp/fake-updater-xyz")),
+                true,
                 Some(PathBuf::from("/some/exe")),
                 true,
             ),
             PathBuf::from("/tmp/fake-updater-xyz")
         );
+        // During pkexec elevation (`allow_override = false`), FEDORA_UPDATER_HELPER is ignored:
+        // verified root-owned /usr/bin/fedora-updater still wins...
+        assert_eq!(
+            helper_path_with(
+                Some(PathBuf::from("/tmp/fake-updater-xyz")),
+                false,
+                Some(PathBuf::from("/some/exe")),
+                true,
+            ),
+            PathBuf::from(SYSTEM_HELPER_PATH)
+        );
+        // ...and portable mode falls back to current_exe() rather than the env override.
+        assert_eq!(
+            helper_path_with(
+                Some(PathBuf::from("/tmp/fake-updater-xyz")),
+                false,
+                Some(PathBuf::from("/some/exe")),
+                false,
+            ),
+            PathBuf::from("/some/exe")
+        );
         // Verified root-owned system binary beats current_exe().
         assert_eq!(
-            helper_path_with(None, Some(PathBuf::from("/some/exe")), true),
+            helper_path_with(None, false, Some(PathBuf::from("/some/exe")), true),
             PathBuf::from(SYSTEM_HELPER_PATH)
         );
         // Untrusted or missing system binary falls back to current_exe() (portable mode).
         assert_eq!(
-            helper_path_with(None, Some(PathBuf::from("/some/exe")), false),
+            helper_path_with(None, false, Some(PathBuf::from("/some/exe")), false),
             PathBuf::from("/some/exe")
         );
         // System binary selected when current_exe() is unavailable.
         assert_eq!(
-            helper_path_with(None, None, true),
+            helper_path_with(None, false, None, true),
             PathBuf::from(SYSTEM_HELPER_PATH)
         );
         // Last-resort fallback when neither is available.
         assert_eq!(
-            helper_path_with(None, None, false),
+            helper_path_with(None, false, None, false),
             PathBuf::from("fedora-updater")
         );
     }
