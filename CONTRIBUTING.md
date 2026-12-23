@@ -34,19 +34,22 @@ See [`src/ui/preview.rs`](src/ui/preview.rs) for the full list of presets (`idle
 
 ## Running the Test & Lint Suite
 
-Every pull request should pass all four checks with zero warnings:
+Every pull request should pass all five checks with zero warnings:
 
 ```bash
-# 1. Fast offline unit, state-machine, functional, and pipe E2E suite (< 1s)
+# 1. Consistent rustfmt formatting
+cargo fmt --all -- --check
+
+# 2. Fast offline unit, state-machine, functional, and pipe E2E suite (< 1s)
 cargo test
 
-# 2. Headless GTK4 / Libadwaita widget, row, window, and dialog E2E tests
+# 3. Headless GTK4 / Libadwaita widget, row, window, and dialog E2E tests
 ./scripts/test-ui-headless.sh
 
-# 3. Strict Clippy check
+# 4. Strict Clippy check
 cargo clippy --all-targets -- -D warnings
 
-# 4. Release binary build
+# 5. Release binary build
 ./build
 ```
 
