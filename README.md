@@ -28,7 +28,7 @@ A fast, transparent GTK4 + Libadwaita desktop updater for Fedora that brings **s
 - **Unified multi-source Observatory view:** Inspect pending **DNF** or Atomic **`rpm-ostree`** system updates, **Flatpak** user/system apps and runtime extensions, **GNOME Shell Extensions**, **Homebrew**, **`rustup`** & **`mise`** developer toolchains, opt-in **Distrobox** / **Toolbx** containers, **Custom User Hooks**, and **fwupd** LVFS firmware in one window with color-coded source pills (`DNF` / `OSTREE` / `FP` / `EXT` / `BREW` / `RUST` / `MISE` / `DBOX` / `TBX` / `HOOK` / `FW`) and counts.
 - **Dynamic source sidebar & native Preferences (`Ctrl+,`):** Automatically hides unconfigured/disabled categories in the Observatory sidebar while letting you enable or disable individual sources, opt in to rootless container updates, and manage Custom Hooks in a Libadwaita Preferences dialog.
 - **Zero-password checks & history:** Update discovery (`dnf5daemon-server` D-Bus with empty session config, `rpm-ostree`, `libflatpak`, GNOME Shell session D-Bus, user-space tools, and `fwupd`) and transaction history browsing run unprivileged — authentication is only requested when applying privileged system or firmware updates.
-- **Flexible apply modes:** Use per-package checkboxes and the `Update All` SplitButton to choose **Update All** (or **Stage System Update** on Atomic hosts), **Update & Restart**, **Prepare Offline Update**, or **Download Only**.
+- **Flexible apply modes:** Use per-package checkboxes and the `Update All` SplitButton to choose **Update All** (or **Stage System Update** on Atomic hosts), **Update & Restart**, **Prepare Offline Update**, or **Download Only** — automatically gating unsupported modes and per-item selection when native D-Bus backends are unavailable.
 - **Security advisories & Package Inspector:** Click any update row to inspect version transitions (`old → new`), CVE and Bugzilla references, advisory severity badges, install-size deltas, and summaries.
 - **Live telemetry & throughput sparkline:** Watch real-time MB/s download throughput, peak rate, 4-stage pipeline pills (`Download` → `Prepare` → `Install` → `Verify`), and cancel downloads safely mid-run.
 - **Post-update unused cleanup:** Surfaces reclaimable unused Flatpak runtimes and orphaned Homebrew leaf formulae in an opt-in banner with an explicit confirmation dialog before removing anything.
@@ -46,7 +46,7 @@ Fedora Updater talks to native Fedora platform daemons, libraries, and user-spac
 
 | Area | Native Engine (Default) | Automatic Fallback / Notes |
 |---|---|---|
-| **System (DNF)** | `dnf5daemon-server` (`org.rpm.dnf.v0`) D-Bus — zero-auth check & history, advisories, selective/offline/download-only apply | `dnf check-update` / `dnf update -y` via `--helper` |
+| **System (DNF)** | `dnf5daemon-server` (`org.rpm.dnf.v0`) D-Bus — zero-auth check & history, advisories, selective/offline/download-only apply | `dnf check-update` / `dnf update -y` via `--helper` (full live apply only — refuses partial selections, `Download Only`, and `Offline` modes when D-Bus is unavailable) |
 | **System (Atomic)** | `rpm-ostree` status/diff/advisories detection and staged deployments on OSTree hosts | Automatic host-mode adaptation (`OSTREE` badge, single-unit staging) |
 | **Flatpak** (user & system) | `libflatpak.so.0` discovery (`list_installed_refs_for_update`) & `FlatpakTransaction` with related extensions | `flatpak update --noninteractive` |
 | **GNOME Extensions** | `org.gnome.Shell.Extensions` session D-Bus discovery & selective unprivileged install/update | Silently skipped outside GNOME Shell sessions |
@@ -55,7 +55,7 @@ Fedora Updater talks to native Fedora platform daemons, libraries, and user-spac
 | **Containers** *(opt-in)* | Rootless `distrobox` and `toolbx` discovery & per-container upgrade with ID deduplication | Disabled by default; opt in via Preferences (`Ctrl+,`) |
 | **Custom User Hooks** *(opt-in)* | User-defined commands executed strictly as your user account (`sh -c`), assisted by static form presets (`uv tools`, `pipx apps`, `Cargo binaries`, `npm global`) | Never routed through `--helper` or `pkexec` |
 | **Unused Cleanup** | Dry-run discovery for unused Flatpak refs (`flatpak uninstall --unused --assumeno`) & Homebrew leaves (`brew autoremove --dry-run`) | Always asks confirmation before deleting |
-| **Firmware** | `fwupd` (`org.freedesktop.fwupd`) D-Bus — battery guards, LVFS release notes, device progress & history | `fwupdmgr refresh` / `get-updates` / `update` via `--helper` |
+| **Firmware** | `fwupd` (`org.freedesktop.fwupd`) D-Bus — battery guards, LVFS release notes, device progress & history | `fwupdmgr refresh` / `get-updates` / `update` via `--helper` (full apply only — refuses partial selections and `Download Only` when D-Bus is unavailable) |
 | **Reboot** | `systemd-logind` (`org.freedesktop.login1`) `CanReboot`, live inhibitor monitoring until background tasks finish & `Reboot(true)` | `systemctl reboot` |
 
 > **Built-in toolchains vs. Custom Hooks (80/20 boundary):** Built-in developer toolchain backends are reserved for isolated, unprivileged managers with a fast read-only check query producing exact per-item `old → new` diffs and selective apply (`rustup`, `mise`). Other language/tool managers (`uv`, `pipx`, `cargo install-update`, `npm -g`, `nvm`/`fnm`, etc.) run cleanly as user-owned **Custom Hooks** via editable form templates without brittle output parsers or root privileges.
@@ -102,7 +102,7 @@ sudo dnf install rust cargo
 # Or install via https://rustup.rs/
 ```
 
-> **Note:** `libflatpak.so.0` and platform daemons are loaded/spoken to at runtime, so `flatpak-devel` is not required to compile.
+> **Note:** `libflatpak.so.0` and platform daemons are loaded/spoken to at runtime, so `flatpak-devel` is not required to compile. Fedora CI enforces this `dlopen` boundary with `readelf -d` and runs a live `libflatpak.so.0` ABI probe against `flatpak-libs` on every push and PR.
 
 ### Build
 
@@ -162,7 +162,8 @@ fedora-updater --helper  → allowlisted privileged helper (launched via pkexec 
 
 1. **Unprivileged D-Bus checks & history:** `dnf5daemon-server` sessions are opened with an empty option map (`SessionManager.open_session({})`), never overriding repo/base config, so checking for updates and viewing history do not trigger Polkit prompts.
 2. **System install vs. portable elevation:** When a verified root-owned, executable, non-group/world-writable `/usr/bin/fedora-updater` is installed (RPM or `./scripts/install-helper.sh`), the GUI automatically prefers `/usr/bin/fedora-updater --helper` ahead of `current_exe()` so elevation binds to [`data/dev.fedora.Updater.policy`](data/dev.fedora.Updater.policy) (`auth_admin_keep`, `org.freedesktop.policykit.exec.path = /usr/bin/fedora-updater`). Without a system install, portable mode falls back to elevating `current_exe()` via generic `pkexec` and relies on running from a trusted, non-shared user directory.
-3. **Hardened `--helper` session:** The GUI spawns a single helper session for the window lifetime. `--helper` enforces static, hardcoded `argv` allowlists for `/usr/bin/dnf` and `/usr/bin/fwupdmgr`, clears inherited environment variables (`env_clear()` with a minimal fixed environment), frames all child output with `__LINE__ ` / `__DRAW__ `, sets `PR_SET_PDEATHSIG(SIGKILL)`, and terminates active child process groups on `stdin` EOF or parent exit.
+3. **Hardened `--helper` session:** The GUI spawns a single helper session for the window lifetime. `--helper` rejects extra CLI arguments, enforces static, hardcoded `argv` allowlists for `/usr/bin/dnf` and `/usr/bin/fwupdmgr`, clears inherited environment variables (`env_clear()` with a minimal fixed environment), frames all child output with `__LINE__ ` / `__DRAW__ ` so child/scriptlet output cannot spoof `__END__` / `__DRAW__` / `__BYE__` control frames, sets `PR_SET_PDEATHSIG(SIGKILL)` on itself and spawned children, places children in isolated process groups (`process_group(0)`), and kills active child process groups on `stdin` EOF.
+4. **Fail-closed CLI fallbacks & state transitions:** CLI fallbacks never silently broaden a partial per-item selection into "update everything" or escalate `Download Only` / `Offline` into a live `dnf update -y` install. When `dnf5daemon-server` or `fwupd` D-Bus is unavailable, unsupported fallback combinations fail closed in the orchestrator while the UI hides selective checkboxes and gates unsupported SplitButton modes (`StandardCliDnf`). In the GUI, rejected state transitions return `Err` in `dispatch()` before mutating UI state or spawning worker threads, and `state::reduce` rejects duplicate `StartCheck` events during in-flight phases (`Authenticating`, `Checking`, `Running`).
 
 For local testing without Polkit elevation (unprivileged GUI-side dev/test knobs only — never read inside `--helper`; see [`SECURITY.md`](SECURITY.md) for the full threat model):
 
@@ -229,7 +230,7 @@ src/
 ├── console.rs             Bounded console log buffer & incremental UI deltas
 ├── release_upgrade.rs     Fedora release-upgrade availability detection
 ├── run_log.rs             Bounded JSONL run-history telemetry & retention pruning
-├── helper_protocol.rs     RUN <id> / __END__ <code> wire format & strict HelperCommand allowlist
+├── helper_protocol.rs     RUN <id> / __LINE__ / __DRAW__ / __END__ wire framing & strict HelperCommand allowlist
 ├── helper_mode.rs         Privileged allowlist worker implementation (dnf / fwupdmgr)
 ├── style.css              WCAG-checked Observatory & Libadwaita theme tokens
 ├── backend/
@@ -258,7 +259,7 @@ src/
     ├── window/
     │   ├── mod.rs         Main window build(), actions, shortcuts, breakpoints, prefs & view wiring
     │   ├── widgets.rs     GtkBuilder widget extraction, ApplyMode menu, theme binding & Widgets::for_test()
-    │   ├── dispatch.rs    State dispatch(), check/apply/stop controllers, worker messages & console drawer
+    │   ├── dispatch.rs    Fail-closed state dispatch(), check/apply/stop controllers, worker messages & console drawer
     │   ├── render.rs      Pure state-to-widget rendering, phase chrome, filters & inspector/sidebar sync
     │   ├── monitors.rs    Reboot inhibitor monitor, cleanup/history/capability/release probes & notifications
     │   └── tests.rs       Headless GTK4/Libadwaita widget, row, window & dialog E2E test suite

@@ -10,7 +10,7 @@ Thank you for your interest in contributing! Whether you are fixing a bug, refin
 sudo dnf install gtk4-devel libadwaita-devel blueprint-compiler gcc pkgconf-pkg-config rust cargo
 ```
 
-(`libflatpak.so.0` is loaded dynamically at runtime via `dlopen`, so `flatpak-devel` is not required to compile.)
+(`libflatpak.so.0` is loaded dynamically at runtime via `dlopen`, so `flatpak-devel` is not required to compile. CI verifies this boundary via `readelf -d` and runs the live `libflatpak.so.0` ABI probe against `flatpak-libs` on every push and PR.)
 
 ### Building
 
