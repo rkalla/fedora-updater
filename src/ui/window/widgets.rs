@@ -21,9 +21,7 @@ use fedora_updater::model::{ApplyMode, DetailView};
 use fedora_updater::orchestrator::{default_source_availability, SourceAvailability, WorkCancel};
 use fedora_updater::presenter::RebootMonitorState;
 
-use super::super::{
-    activity_log, charts, history, inspector, obj, prefs, queue_list, sidebar,
-};
+use super::super::{activity_log, charts, history, inspector, obj, prefs, queue_list, sidebar};
 
 pub(super) const WINDOW_UI: &str = include_str!(concat!(env!("OUT_DIR"), "/window.ui"));
 
@@ -138,8 +136,10 @@ impl CleanupCard {
             }
         }
         self.title.set_text(&plan.summary_banner_title());
-        self.subtitle
-            .set_text(&format!("{} · Requires confirmation before removing", sources.join(", ")));
+        self.subtitle.set_text(&format!(
+            "{} · Requires confirmation before removing",
+            sources.join(", ")
+        ));
         self.action.set_label("Review & Clean…");
         self.action.set_sensitive(true);
         self.root.set_visible(true);

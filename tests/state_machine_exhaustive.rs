@@ -162,8 +162,8 @@ fn apply_dnf_output(state: AppState, line: &str) -> AppState {
 
 fn assert_download_without_stage(s: &AppState) {
     match &s.phase {
-        Phase::Running(running)
-            if running.pass == RunPass::Download && running.stage.is_none() => {}
+        Phase::Running(running) if running.pass == RunPass::Download && running.stage.is_none() => {
+        }
         other => panic!("expected Download with no stage, got {other:?}"),
     }
 }
@@ -338,7 +338,8 @@ fn illegal_transitions() {
                 phase_name(&state.phase)
             );
             assert_eq!(
-                copy.phase, state.phase,
+                copy.phase,
+                state.phase,
                 "rejected event mutated phase from {}",
                 phase_name(&state.phase)
             );
@@ -934,7 +935,10 @@ fn dnf_failure_does_not_block_done_if_others_ok() {
             ..
         } => {
             assert_eq!(failed, 1);
-            assert!(needs_reboot, "Firmware reboot flag must survive DNF failure");
+            assert!(
+                needs_reboot,
+                "Firmware reboot flag must survive DNF failure"
+            );
             assert_eq!(
                 failure_reasons,
                 vec!["System: RPM database is locked".to_string()]
@@ -1313,7 +1317,10 @@ fn download_pass_does_not_finish_packages_and_apply_restarts_the_bar() {
                 status_of(&running.packages, "wireplumber"),
                 PackageStatus::Pending
             );
-            assert_eq!(status_of(&running.packages, "kernel"), PackageStatus::Pending);
+            assert_eq!(
+                status_of(&running.packages, "kernel"),
+                PackageStatus::Pending
+            );
             assert_eq!(running.work_progress, Some(1.0));
             assert_eq!(
                 running.stage,
@@ -1441,9 +1448,7 @@ fn ready_list_expires_after_24_hours() {
     assert_eq!(s.updates_listed_at, Some(listed_at));
     assert!(!s.update_list_needs_refresh(listed_at));
     assert!(!s.update_list_needs_refresh(listed_at + UPDATE_LIST_MAX_AGE));
-    assert!(
-        s.update_list_needs_refresh(listed_at + UPDATE_LIST_MAX_AGE + Duration::from_secs(1))
-    );
+    assert!(s.update_list_needs_refresh(listed_at + UPDATE_LIST_MAX_AGE + Duration::from_secs(1)));
     assert!(s.update_list_needs_refresh(listed_at + Duration::from_secs(4 * 24 * 60 * 60)));
     // Clock stepped backwards: the list is not older than the check.
     assert!(!s.update_list_needs_refresh(listed_at - Duration::from_secs(30)));
@@ -2297,11 +2302,7 @@ fn failed_transition_leaves_state_unchanged() {
     )
     .unwrap();
     let checking_phase = checking.phase.clone();
-    assert!(reduce(
-        &mut checking,
-        Event::ApplyComplete { needs_reboot: true },
-    )
-    .is_err());
+    assert!(reduce(&mut checking, Event::ApplyComplete { needs_reboot: true },).is_err());
     assert_eq!(checking.phase, checking_phase);
     assert!(checking.apply_when_ready);
 }
@@ -2502,7 +2503,10 @@ fn completed_reboot_package_with_source_error_preserves_reboot_and_warns_on_idle
         } => {
             assert_eq!(*failed, 0);
             assert!(*needs_reboot);
-            assert_eq!(failure_reasons, &vec!["System finished with errors.".to_string()]);
+            assert_eq!(
+                failure_reasons,
+                &vec!["System finished with errors.".to_string()]
+            );
         }
         other => panic!("expected Done, got {other:?}"),
     }

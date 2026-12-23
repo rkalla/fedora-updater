@@ -45,8 +45,14 @@ pub use runtime::{NativeOutcome, OrchestratorRuntime, SystemRuntime};
 #[derive(Debug, Clone)]
 pub enum WorkerMsg {
     SessionStarted,
-    ConsoleLine { tag: String, text: String },
-    ConsoleDraw { tag: String, text: String },
+    ConsoleLine {
+        tag: String,
+        text: String,
+    },
+    ConsoleDraw {
+        tag: String,
+        text: String,
+    },
     Throughput {
         bytes_per_sec: f64,
         downloaded_bytes: u64,

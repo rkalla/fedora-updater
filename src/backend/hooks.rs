@@ -240,14 +240,11 @@ pub fn resolve_hooks_for_packages(
         if pkg.source != UpdateSource::CustomHook {
             continue;
         }
-        let matched = catalog
-            .iter()
-            .find(|(id, _)| id == &pkg.id)
-            .or_else(|| {
-                catalog
-                    .iter()
-                    .find(|(_, hook)| hook.name.eq_ignore_ascii_case(pkg.name.trim()))
-            });
+        let matched = catalog.iter().find(|(id, _)| id == &pkg.id).or_else(|| {
+            catalog
+                .iter()
+                .find(|(_, hook)| hook.name.eq_ignore_ascii_case(pkg.name.trim()))
+        });
         if let Some((_, hook)) = matched {
             resolved.push((pkg.id.clone(), hook.clone(), pkg.name.clone()));
         }
@@ -333,13 +330,17 @@ mod tests {
 
     #[test]
     fn interprets_check_command_output_and_exit_status() {
-        assert_eq!(interpret_check_result(0, "\n  \n"), HookCheckResult::UpToDate);
+        assert_eq!(
+            interpret_check_result(0, "\n  \n"),
+            HookCheckResult::UpToDate
+        );
         assert_eq!(
             interpret_check_result(2, "network down\nfatal: timeout\n"),
             HookCheckResult::Failed("fatal: timeout".into())
         );
 
-        let update = interpret_check_result(0, "\x1b[32mripgrep 14.0 -> 14.1\x1b[0m\nfd 9.0 -> 10.0");
+        let update =
+            interpret_check_result(0, "\x1b[32mripgrep 14.0 -> 14.1\x1b[0m\nfd 9.0 -> 10.0");
         match update {
             HookCheckResult::UpdateAvailable {
                 summary,

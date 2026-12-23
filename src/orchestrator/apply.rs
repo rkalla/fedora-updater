@@ -8,8 +8,8 @@ use std::time::Instant;
 use async_channel::Sender;
 
 use crate::backend::{
-    self, brew, containers, dnf, flatpak, fwupd, gnome_extensions, hooks, mise, rpm_ostree,
-    rustup, NativeOutcome, ProgressHint,
+    self, brew, containers, dnf, flatpak, fwupd, gnome_extensions, hooks, mise, rpm_ostree, rustup,
+    NativeOutcome, ProgressHint,
 };
 use crate::helper_protocol::HelperCommand;
 use crate::model::{AdvisoryKind, ApplyMode, Package, PackageStatus, RetryAction, UpdateSource};
@@ -109,8 +109,16 @@ fn run_helper_fallback<R: OrchestratorRuntime>(
     mut res: SourceApplyResult,
 ) -> SourceApplyResult {
     let (cmd, backend_used, fallback_msg) = match source {
-        UpdateSource::Dnf => (HelperCommand::ApplyDnf, "dnf-cli", "dnf5daemon apply unavailable"),
-        UpdateSource::Firmware => (HelperCommand::ApplyFwupd, "fwupd-cli", "fwupd D-Bus apply unavailable"),
+        UpdateSource::Dnf => (
+            HelperCommand::ApplyDnf,
+            "dnf-cli",
+            "dnf5daemon apply unavailable",
+        ),
+        UpdateSource::Firmware => (
+            HelperCommand::ApplyFwupd,
+            "fwupd-cli",
+            "fwupd D-Bus apply unavailable",
+        ),
         _ => unreachable!("only DNF and Firmware have --helper apply fallbacks"),
     };
     let tag = source.console_tag();
@@ -325,7 +333,11 @@ fn apply_dnf_source<R: OrchestratorRuntime>(
 ) -> Option<SourceApplyResult> {
     let source = UpdateSource::Dnf;
     let tag = source.console_tag();
-    let dnf_pkgs: Vec<Package> = packages.iter().filter(|p| p.source == source).cloned().collect();
+    let dnf_pkgs: Vec<Package> = packages
+        .iter()
+        .filter(|p| p.source == source)
+        .cloned()
+        .collect();
     let work_cancel = ch.cancel.work_cancel();
     let mut native_log = String::new();
     let mut completed_implies_reboot = false;
@@ -338,7 +350,10 @@ fn apply_dnf_source<R: OrchestratorRuntime>(
         &mut |hint| {
             if mode != ApplyMode::DownloadOnly
                 && hint.status == Some(PackageStatus::Completed)
-                && hint.package_name.as_deref().is_some_and(dnf::package_implies_reboot)
+                && hint
+                    .package_name
+                    .as_deref()
+                    .is_some_and(dnf::package_implies_reboot)
             {
                 completed_implies_reboot = true;
             }
@@ -367,7 +382,11 @@ fn apply_dnf_source<R: OrchestratorRuntime>(
         }
         NativeOutcome::Unavailable(reason) => {
             if !dnf_cli_fallback_allowed(mode, scope) {
-                let detail = if reason.trim().is_empty() { "service unavailable" } else { reason.trim() };
+                let detail = if reason.trim().is_empty() {
+                    "service unavailable"
+                } else {
+                    reason.trim()
+                };
                 let msg = match mode {
                     ApplyMode::DownloadOnly => format!(
                         "DNF Download Only requires dnf5daemon-server D-Bus service ({detail}); refusing to fall back to live 'dnf update -y'."
@@ -382,7 +401,14 @@ fn apply_dnf_source<R: OrchestratorRuntime>(
                 log_native_apply_error(ch, tag, &mut native_log, &msg);
                 return Some(res.with_outcome(-1, native_log, false, Some(msg)));
             }
-            Some(run_helper_fallback(ch, runtime, source, &reason, session_ensured, res))
+            Some(run_helper_fallback(
+                ch,
+                runtime,
+                source,
+                &reason,
+                session_ensured,
+                res,
+            ))
         }
     }
 }
@@ -396,16 +422,27 @@ fn apply_rpm_ostree_source<R: OrchestratorRuntime>(
     let source = UpdateSource::RpmOstree;
     let tag = source.console_tag();
     if mode == ApplyMode::DownloadOnly {
-        ch.line(tag, "Skipping Atomic OS deployment during Download Only mode.".into());
+        ch.line(
+            tag,
+            "Skipping Atomic OS deployment during Download Only mode.".into(),
+        );
         return Some(SourceApplyResult::skipped(source));
     }
     if mode == ApplyMode::OfflineOnReboot {
-        ch.line(tag, "Staging Atomic OS deployment for next boot (rpm-ostree upgrade)…".into());
+        ch.line(
+            tag,
+            "Staging Atomic OS deployment for next boot (rpm-ostree upgrade)…".into(),
+        );
     }
     let Some(ostree_bin) = rpm_ostree_program(runtime) else {
         let msg = "rpm-ostree executable not found";
         ch.line(tag, format!("error: {msg}"));
-        return Some(SourceApplyResult::finished(source, -1, msg.to_string(), None));
+        return Some(SourceApplyResult::finished(
+            source,
+            -1,
+            msg.to_string(),
+            None,
+        ));
     };
     let _active_guard = rpm_ostree::ApplyActiveGuard::enter();
     let work_cancel = ch.cancel.work_cancel();
@@ -413,7 +450,16 @@ fn apply_rpm_ostree_source<R: OrchestratorRuntime>(
         let _ = rpm_ostree::cancel_active_transaction();
     });
     let env = rpm_ostree::NONINTERACTIVE_ENV;
-    let (c, l) = run_local_apply_with_env(ch, runtime, &ostree_bin, &["upgrade"], env, Some(&work_cancel), tag, source);
+    let (c, l) = run_local_apply_with_env(
+        ch,
+        runtime,
+        &ostree_bin,
+        &["upgrade"],
+        env,
+        Some(&work_cancel),
+        tag,
+        source,
+    );
     if !ch.is_current() || work_cancel.is_cancelled() {
         let _ = runtime.cancel_rpm_ostree();
         return None;
@@ -431,7 +477,13 @@ fn apply_flatpak_source<R: OrchestratorRuntime>(
 ) -> SourceApplyResult {
     let tag = source.console_tag();
     if mode == ApplyMode::DownloadOnly {
-        ch.line(tag, format!("Skipping {} install during Download Only mode.", source.label()));
+        ch.line(
+            tag,
+            format!(
+                "Skipping {} install during Download Only mode.",
+                source.label()
+            ),
+        );
         return SourceApplyResult::skipped(source);
     }
     // Apply the exact refs we listed at Check time, as the user.
@@ -447,7 +499,10 @@ fn apply_flatpak_source<R: OrchestratorRuntime>(
         ch.line(tag, "No flatpak refs to update".into());
         return SourceApplyResult::new(source);
     }
-    ch.line(tag, format!("Updating {} ref(s): {}", refs.len(), refs.join(", ")));
+    ch.line(
+        tag,
+        format!("Updating {} ref(s): {}", refs.len(), refs.join(", ")),
+    );
     let work_cancel = ch.cancel.work_cancel();
     let mut native_log = String::new();
     let outcome = runtime.apply_flatpak_native(
@@ -487,7 +542,10 @@ fn apply_gnome_extensions_source<R: OrchestratorRuntime>(
     let tag = source.console_tag();
     match mode {
         ApplyMode::DownloadOnly => {
-            ch.line(tag, "Skipping GNOME Shell extension install during Download Only mode.".into());
+            ch.line(
+                tag,
+                "Skipping GNOME Shell extension install during Download Only mode.".into(),
+            );
             return Some(SourceApplyResult::skipped(source));
         }
         ApplyMode::OfflineOnReboot => {
@@ -556,7 +614,10 @@ fn apply_homebrew_source<R: OrchestratorRuntime>(
     let source = UpdateSource::Homebrew;
     let tag = source.console_tag();
     if mode == ApplyMode::OfflineOnReboot {
-        ch.line(tag, "Skipping Homebrew during offline reboot transaction (apply live instead).".into());
+        ch.line(
+            tag,
+            "Skipping Homebrew during offline reboot transaction (apply live instead).".into(),
+        );
         return SourceApplyResult::skipped(source);
     }
     let Some(brew_bin) = brew_program(runtime) else {
@@ -568,13 +629,26 @@ fn apply_homebrew_source<R: OrchestratorRuntime>(
     if names.is_empty() {
         return SourceApplyResult::new(source);
     }
-    let subcmd = if mode == ApplyMode::DownloadOnly { "fetch" } else { "upgrade" };
+    let subcmd = if mode == ApplyMode::DownloadOnly {
+        "fetch"
+    } else {
+        "upgrade"
+    };
     let mut args = Vec::with_capacity(1 + names.len());
     args.push(subcmd);
     args.extend(names.iter().map(String::as_str));
     let work_cancel = ch.cancel.work_cancel();
     let env = brew::NONINTERACTIVE_NO_AUTO_UPDATE_ENV;
-    let (c, l) = run_local_apply_with_env(ch, runtime, &brew_bin, &args, env, Some(&work_cancel), tag, source);
+    let (c, l) = run_local_apply_with_env(
+        ch,
+        runtime,
+        &brew_bin,
+        &args,
+        env,
+        Some(&work_cancel),
+        tag,
+        source,
+    );
     SourceApplyResult::finished(source, c, l, None)
 }
 
@@ -590,10 +664,17 @@ fn apply_firmware_source<R: OrchestratorRuntime>(
     let source = UpdateSource::Firmware;
     let tag = source.console_tag();
     if mode == ApplyMode::DownloadOnly {
-        ch.line(tag, "Skipping firmware flash during Download Only mode.".into());
+        ch.line(
+            tag,
+            "Skipping firmware flash during Download Only mode.".into(),
+        );
         return SourceApplyResult::skipped(source);
     }
-    let fw_pkgs: Vec<Package> = packages.iter().filter(|p| p.source == source).cloned().collect();
+    let fw_pkgs: Vec<Package> = packages
+        .iter()
+        .filter(|p| p.source == source)
+        .cloned()
+        .collect();
     let mut native_log = String::new();
     let outcome = runtime.apply_fwupd_dbus(
         &fw_pkgs,
@@ -613,7 +694,11 @@ fn apply_firmware_source<R: OrchestratorRuntime>(
         }
         NativeOutcome::Unavailable(reason) => {
             if !fwupd_cli_fallback_allowed(mode, scope) {
-                let detail = if reason.trim().is_empty() { "service unavailable" } else { reason.trim() };
+                let detail = if reason.trim().is_empty() {
+                    "service unavailable"
+                } else {
+                    reason.trim()
+                };
                 let msg = format!(
                     "Selective firmware update requires fwupd D-Bus service ({detail}); refusing to fall back to full 'fwupdmgr update'."
                 );
@@ -640,7 +725,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     } = request;
     let run_started = Instant::now();
     let ch = WorkChannel { tx, cancel };
-    let packages: Vec<Package> = packages.into_iter().filter(|p| config.is_enabled(p.source)).collect();
+    let packages: Vec<Package> = packages
+        .into_iter()
+        .filter(|p| config.is_enabled(p.source))
+        .collect();
     let sources = crate::model::sources_present(&packages);
     if sources.is_empty() {
         ch.event(StateEvent::Fail {
@@ -710,12 +798,16 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         });
 
         let result = match source {
-            UpdateSource::Dnf => apply_dnf_source(&ch, runtime, &packages, mode, &scope, &mut session_ensured),
+            UpdateSource::Dnf => {
+                apply_dnf_source(&ch, runtime, &packages, mode, &scope, &mut session_ensured)
+            }
             UpdateSource::RpmOstree => apply_rpm_ostree_source(&ch, runtime, &packages, mode),
             UpdateSource::FlatpakUser | UpdateSource::FlatpakSystem => {
                 Some(apply_flatpak_source(&ch, runtime, source, &packages, mode))
             }
-            UpdateSource::GnomeExtensions => apply_gnome_extensions_source(&ch, runtime, &packages, mode),
+            UpdateSource::GnomeExtensions => {
+                apply_gnome_extensions_source(&ch, runtime, &packages, mode)
+            }
             UpdateSource::Homebrew => Some(apply_homebrew_source(&ch, runtime, &packages, mode)),
             UpdateSource::Rustup => run_rustup_apply(&ch, runtime, &packages, mode),
             UpdateSource::Mise => run_mise_apply(&ch, runtime, &packages, mode),
@@ -724,7 +816,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
             }
             UpdateSource::CustomHook => {
                 if mode == ApplyMode::DownloadOnly {
-                    ch.line(tag, "Skipping custom user hooks during Download Only mode.".into());
+                    ch.line(
+                        tag,
+                        "Skipping custom user hooks during Download Only mode.".into(),
+                    );
                     Some(SourceApplyResult::skipped(source))
                 } else {
                     run_custom_hooks_apply(&ch, runtime, &packages, &config.custom_hooks)
@@ -759,13 +854,18 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         let error = if res.code == 0 {
             None
         } else {
-            res.explicit_error.or_else(|| Some(summarize_apply_failure(source, &res.log, res.code)))
+            res.explicit_error
+                .or_else(|| Some(summarize_apply_failure(source, &res.log, res.code)))
         };
 
         let src_pkgs: Vec<&Package> = packages.iter().filter(|p| p.source == source).collect();
         let src_security = src_pkgs
             .iter()
-            .filter(|p| p.advisories.iter().any(|a| a.kind == AdvisoryKind::Security))
+            .filter(|p| {
+                p.advisories
+                    .iter()
+                    .any(|a| a.kind == AdvisoryKind::Security)
+            })
             .count();
         let src_bytes: u64 = src_pkgs.iter().filter_map(|p| p.size_bytes).sum();
         let status = if res.skipped {
@@ -807,7 +907,10 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
         return;
     }
 
-    if mode != ApplyMode::DownloadOnly && fw_apply_executed && sources.contains(&UpdateSource::Firmware) {
+    if mode != ApplyMode::DownloadOnly
+        && fw_apply_executed
+        && sources.contains(&UpdateSource::Firmware)
+    {
         match runtime.check_fwupd_reboot_dbus() {
             NativeOutcome::Handled(Ok(true)) => overall_reboot = true,
             NativeOutcome::Handled(Ok(false)) => {}
@@ -819,9 +922,11 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
                 if allow_helper && (session_ensured || runtime.ensure_session().is_ok()) {
                     ch.line("fwupd", "Checking whether a reboot is needed…".into());
                     let mut log = String::new();
-                    if let Ok(code) = runtime.run_helper(HelperCommand::CheckFwupdReboot, &mut |l| {
-                        accept_helper_line(&ch, "fwupd", &mut log, &l);
-                    }) {
+                    if let Ok(code) =
+                        runtime.run_helper(HelperCommand::CheckFwupdReboot, &mut |l| {
+                            accept_helper_line(&ch, "fwupd", &mut log, &l);
+                        })
+                    {
                         overall_reboot |= fwupd::parse_reboot_needed_output(&log, code);
                     }
                 }
@@ -845,7 +950,9 @@ fn execute_apply_all_inner<R: OrchestratorRuntime>(
     }));
 
     // Keep elevated helper for further Checks / Applies in this app session.
-    ch.event(StateEvent::ApplyComplete { needs_reboot: overall_reboot });
+    ch.event(StateEvent::ApplyComplete {
+        needs_reboot: overall_reboot,
+    });
 }
 
 fn run_container_apply<R: OrchestratorRuntime>(
@@ -886,10 +993,25 @@ fn run_container_apply<R: OrchestratorRuntime>(
             return None;
         }
         ch.line(tag, format!("── Upgrading {name} ──"));
-        emit_item_status(ch, source, name.clone(), PackageStatus::Installing, None, format!("Upgrading {name}"));
+        emit_item_status(
+            ch,
+            source,
+            name.clone(),
+            PackageStatus::Installing,
+            None,
+            format!("Upgrading {name}"),
+        );
         let args: Vec<&str> = match source {
             UpdateSource::Distrobox => vec!["upgrade", name.as_str()],
-            UpdateSource::Toolbx => vec!["run", "--container", name.as_str(), "sudo", "dnf", "upgrade", "-y"],
+            UpdateSource::Toolbx => vec![
+                "run",
+                "--container",
+                name.as_str(),
+                "sudo",
+                "dnf",
+                "upgrade",
+                "-y",
+            ],
             _ => unreachable!(),
         };
         let mut per_log = String::new();
@@ -920,17 +1042,29 @@ fn run_container_apply<R: OrchestratorRuntime>(
         match exec_res {
             Ok(0) => {
                 ch.line(tag, format!("Container {name} upgraded."));
-                emit_item_status(ch, source, name, PackageStatus::Completed, Some(1.0), "Complete");
+                emit_item_status(
+                    ch,
+                    source,
+                    name,
+                    PackageStatus::Completed,
+                    Some(1.0),
+                    "Complete",
+                );
             }
             Ok(code) => {
                 let base_reason = summarize_apply_failure(source, &per_log, code);
-                let stripped = strip_prefix_ascii_ci(&base_reason, &label_prefix).unwrap_or(&base_reason).trim();
+                let stripped = strip_prefix_ascii_ci(&base_reason, &label_prefix)
+                    .unwrap_or(&base_reason)
+                    .trim();
                 let reason = if stripped.contains(&name) {
                     stripped.to_string()
                 } else {
                     format!("{name}: {stripped}")
                 };
-                if !per_log.lines().any(|l| strip_prefix_ascii_ci(l.trim(), "error:").is_some()) {
+                if !per_log
+                    .lines()
+                    .any(|l| strip_prefix_ascii_ci(l.trim(), "error:").is_some())
+                {
                     ch.line(tag, format!("error: {reason}"));
                 }
                 failed_errors.push(reason);
@@ -987,20 +1121,42 @@ fn run_rustup_apply<R: OrchestratorRuntime>(
     if !plan.toolchains.is_empty() {
         let mut args = vec!["update", "--no-self-update"];
         args.extend(plan.toolchains.iter().map(String::as_str));
-        let (code, log) = run_local_apply_with_env(ch, runtime, &bin, &args, &[], Some(&work_cancel), tag, source);
+        let (code, log) = run_local_apply_with_env(
+            ch,
+            runtime,
+            &bin,
+            &args,
+            &[],
+            Some(&work_cancel),
+            tag,
+            source,
+        );
         combined_log.push_str(&log);
         if !ch.is_current() || work_cancel.is_cancelled() {
             return None;
         }
         if code != 0 {
-            return Some(SourceApplyResult::finished(source, code, combined_log, None));
+            return Some(SourceApplyResult::finished(
+                source,
+                code,
+                combined_log,
+                None,
+            ));
         }
         exit_code = code;
     }
 
     if plan.self_update {
-        let (code, log) =
-            run_local_apply_with_env(ch, runtime, &bin, &["self", "update"], &[], Some(&work_cancel), tag, source);
+        let (code, log) = run_local_apply_with_env(
+            ch,
+            runtime,
+            &bin,
+            &["self", "update"],
+            &[],
+            Some(&work_cancel),
+            tag,
+            source,
+        );
         if !combined_log.is_empty() && !log.is_empty() {
             combined_log.push('\n');
         }
@@ -1011,7 +1167,12 @@ fn run_rustup_apply<R: OrchestratorRuntime>(
         exit_code = code;
     }
 
-    Some(SourceApplyResult::finished(source, exit_code, combined_log, None))
+    Some(SourceApplyResult::finished(
+        source,
+        exit_code,
+        combined_log,
+        None,
+    ))
 }
 
 fn run_mise_apply<R: OrchestratorRuntime>(
@@ -1040,8 +1201,16 @@ fn run_mise_apply<R: OrchestratorRuntime>(
     args.push("upgrade");
     args.extend(names.iter().map(String::as_str));
     let work_cancel = ch.cancel.work_cancel();
-    let (code, log) =
-        run_local_apply_with_env(ch, runtime, &bin, &args, mise::APPLY_ENV, Some(&work_cancel), tag, source);
+    let (code, log) = run_local_apply_with_env(
+        ch,
+        runtime,
+        &bin,
+        &args,
+        mise::APPLY_ENV,
+        Some(&work_cancel),
+        tag,
+        source,
+    );
     if !ch.is_current() || work_cancel.is_cancelled() {
         return None;
     }
@@ -1071,17 +1240,37 @@ fn run_custom_hooks_apply<R: OrchestratorRuntime>(
         }
         let resolved = hooks::resolve_hooks_for_packages(custom_hooks, &[pkg]);
         let Some((_, hook, name)) = resolved.into_iter().next() else {
-            let reason = format!("{}: custom hook is disabled or no longer configured", pkg.name);
+            let reason = format!(
+                "{}: custom hook is disabled or no longer configured",
+                pkg.name
+            );
             ch.line(tag, format!("error: {reason}"));
             full_log.push_str(&reason);
             full_log.push('\n');
             failed_errors.push(reason);
-            emit_item_status(ch, source, pkg.name.clone(), PackageStatus::Failed, None, "Failed");
+            emit_item_status(
+                ch,
+                source,
+                pkg.name.clone(),
+                PackageStatus::Failed,
+                None,
+                "Failed",
+            );
             continue;
         };
 
-        ch.line(tag, format!("── Running hook: {name} (unprivileged user) ──"));
-        emit_item_status(ch, source, name.clone(), PackageStatus::Installing, None, format!("Running {name}"));
+        ch.line(
+            tag,
+            format!("── Running hook: {name} (unprivileged user) ──"),
+        );
+        emit_item_status(
+            ch,
+            source,
+            name.clone(),
+            PackageStatus::Installing,
+            None,
+            format!("Running {name}"),
+        );
 
         let mut per_log = String::new();
         let exec_res = runtime.run_cancellable_local_env(
@@ -1109,7 +1298,14 @@ fn run_custom_hooks_apply<R: OrchestratorRuntime>(
 
         match exec_res {
             Ok(0) => {
-                emit_item_status(ch, source, name, PackageStatus::Completed, Some(1.0), "Complete");
+                emit_item_status(
+                    ch,
+                    source,
+                    name,
+                    PackageStatus::Completed,
+                    Some(1.0),
+                    "Complete",
+                );
             }
             Ok(code) => {
                 let reason = format!("{name}: exited with {code}");
@@ -1226,11 +1422,17 @@ fn truncate_summary(s: &str, max_chars: usize) -> String {
     let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = clean.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() { format!("{head}…") } else { head }
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    s.get(..prefix.len())?.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
+    s.get(..prefix.len())?
+        .eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
 }
 
 /// Emit a native backend error to the activity console once when the backend
@@ -1264,7 +1466,9 @@ fn prefix_source(source: UpdateSource, msg: &str) -> String {
 }
 
 fn find_log_line(log: &str, mut pred: impl FnMut(&str) -> bool) -> Option<&str> {
-    log.lines().map(str::trim).find(|line| pred(&line.to_ascii_lowercase()))
+    log.lines()
+        .map(str::trim)
+        .find(|line| pred(&line.to_ascii_lowercase()))
 }
 
 /// Extract a concise, user-facing failure reason from a backend apply log.
@@ -1283,15 +1487,23 @@ pub fn summarize_apply_failure(source: UpdateSource, log: &str, exit_code: i32) 
                 || l.contains("nothing provides")
                 || l.contains("cannot install")
         }) {
-            return format!("System: dependency conflict — {}", truncate_summary(problem, 140));
+            return format!(
+                "System: dependency conflict — {}",
+                truncate_summary(problem, 140)
+            );
         }
         if let Some(resolve) = find_log_line(log, |l| l.contains("failed to resolve")) {
-            return format!("System: dependency conflict — {}", truncate_summary(resolve, 140));
+            return format!(
+                "System: dependency conflict — {}",
+                truncate_summary(resolve, 140)
+            );
         }
         if let Some(unpack) = find_log_line(log, |l| l.starts_with("unpack error:")) {
             return prefix_source(source, &truncate_summary(unpack, 160));
         }
-        if let Some(scriptlet) = find_log_line(log, |l| l.contains("scriptlet error") || l.contains("scriptlet failed")) {
+        if let Some(scriptlet) = find_log_line(log, |l| {
+            l.contains("scriptlet error") || l.contains("scriptlet failed")
+        }) {
             return prefix_source(source, &truncate_summary(scriptlet, 160));
         }
     }
@@ -1316,19 +1528,27 @@ pub fn summarize_apply_failure(source: UpdateSource, log: &str, exit_code: i32) 
                 || l.starts_with("problem ")
                 || (l.contains("conflict") && !l.starts_with("error:"))
         }) {
-            return format!("System (Atomic): layered package conflict — {}", truncate_summary(conflict, 140));
+            return format!(
+                "System (Atomic): layered package conflict — {}",
+                truncate_summary(conflict, 140)
+            );
         }
     }
 
     if source == UpdateSource::Firmware {
         if let Some(batt) = find_log_line(log, |l| {
             (l.contains("battery") || l.contains("ac power"))
-                && (l.contains("ac power") || l.contains("threshold") || l.contains("too low") || l.contains("required"))
+                && (l.contains("ac power")
+                    || l.contains("threshold")
+                    || l.contains("too low")
+                    || l.contains("required"))
         }) {
             return prefix_source(source, &truncate_summary(batt, 160));
         }
         if lower_full.contains("battery")
-            && (lower_full.contains("ac power") || lower_full.contains("threshold") || lower_full.contains("too low"))
+            && (lower_full.contains("ac power")
+                || lower_full.contains("threshold")
+                || lower_full.contains("too low"))
         {
             return "Firmware: Connect AC power and try again (battery too low).".into();
         }
@@ -1343,7 +1563,8 @@ pub fn summarize_apply_failure(source: UpdateSource, log: &str, exit_code: i32) 
         }
     }
 
-    if let Some(line) = find_log_line(log, |l| l.starts_with("failed") || l.starts_with("cannot ")) {
+    if let Some(line) = find_log_line(log, |l| l.starts_with("failed") || l.starts_with("cannot "))
+    {
         return prefix_source(source, &truncate_summary(line, 160));
     }
 

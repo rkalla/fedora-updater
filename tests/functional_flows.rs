@@ -19,8 +19,8 @@ use fedora_updater::backend::dnf_dbus::{
     HistorySource,
 };
 use fedora_updater::backend::flatpak::{
-    FlatpakCancellable, FlatpakOperationMeta, FlatpakProgressSnapshot,
-    FlatpakTransactionTracker, FLATPAK_TRANSACTION_ERROR_DETAILS_NON_FATAL,
+    FlatpakCancellable, FlatpakOperationMeta, FlatpakProgressSnapshot, FlatpakTransactionTracker,
+    FLATPAK_TRANSACTION_ERROR_DETAILS_NON_FATAL,
 };
 use fedora_updater::backend::fwupd_dbus::{
     devices_need_reboot, evaluate_battery_safety, package_from_device_and_release,
@@ -48,16 +48,15 @@ use fedora_updater::orchestrator::{
     apply_skips_helper_auth_ui, can_skip_apply_auth_ui, can_skip_check_auth_ui,
     check_requires_helper_auth, execute_apply, execute_check_all, execute_check_all_with_config,
     execute_load_history, execute_systemctl_reboot, format_run_banner, run_apply_with,
-    run_check_all_with, run_systemctl_reboot_with, session_started_event, ApplyRequest,
-    ApplyScope, SourceConfig, WorkCancel, WorkerMsg, REBOOT_FAILED_TITLE,
-    REBOOT_SPAWN_FAILED_TITLE,
+    run_check_all_with, run_systemctl_reboot_with, session_started_event, ApplyRequest, ApplyScope,
+    SourceConfig, WorkCancel, WorkerMsg, REBOOT_FAILED_TITLE, REBOOT_SPAWN_FAILED_TITLE,
 };
 use fedora_updater::presenter::{
     about_time_left, check_progress, checking_footnote, done_clean_summary_for_packages,
     done_header_subtitle, fail_retry_label, idle_chrome, now_playing_subtitle, now_playing_title,
-    quiet_ui, run_heading, running_progress_captions, soft_error_banner_title,
-    source_summary_line, stale_update_dialog, stop_update_dialog, window_header, HeaderView,
-    QuietInput, QuietMode, GNOME_EXT_RELOGIN_NOTE,
+    quiet_ui, run_heading, running_progress_captions, soft_error_banner_title, source_summary_line,
+    stale_update_dialog, stop_update_dialog, window_header, HeaderView, QuietInput, QuietMode,
+    GNOME_EXT_RELOGIN_NOTE,
 };
 use fedora_updater::privilege::SessionError;
 use fedora_updater::state::{
@@ -201,7 +200,12 @@ impl FlowHarness {
         let cancel = WorkCancel::new();
         execute_apply(
             &tx,
-            ApplyRequest::new(packages, ApplyMode::Live, SourceConfig::all_enabled(), scope),
+            ApplyRequest::new(
+                packages,
+                ApplyMode::Live,
+                SourceConfig::all_enabled(),
+                scope,
+            ),
             rt,
             &cancel,
         );
@@ -306,7 +310,10 @@ fn check_full_four_sources_happy_path() {
     let mut h = FlowHarness::default();
     h.run_check(&rt, false);
 
-    assert_eq!(h.phases, vec!["Idle", "Authenticating", "Checking", "Ready"]);
+    assert_eq!(
+        h.phases,
+        vec!["Idle", "Authenticating", "Checking", "Ready"]
+    );
     assert_eq!(rt.ensure_session_calls(), 1);
     assert_eq!(
         rt.helper_calls(),
@@ -352,9 +359,11 @@ fn check_full_four_sources_happy_path() {
     assert!(h
         .check_snapshots
         .iter()
-        .any(|(srcs, frac, groups, _)| srcs.as_slice() == [UpdateSource::Dnf]
-            && (*frac - 0.25).abs() < 1e-9
-            && *groups == 1));
+        .any(
+            |(srcs, frac, groups, _)| srcs.as_slice() == [UpdateSource::Dnf]
+                && (*frac - 0.25).abs() < 1e-9
+                && *groups == 1
+        ));
     assert!(h
         .check_snapshots
         .iter()
@@ -384,13 +393,15 @@ fn check_full_four_sources_happy_path() {
         .windows(2)
         .all(|w| w[0].source.apply_order() <= w[1].source.apply_order()));
 
-    let expected_bytes =
-        45_252_164_u64 + 145_752_064_u64 + 251_000_000_u64 + 391_118_848_u64;
+    let expected_bytes = 45_252_164_u64 + 145_752_064_u64 + 251_000_000_u64 + 391_118_848_u64;
     assert_eq!(total_download_bytes(packages), Some(expected_bytes));
     let summary = source_summary_line(packages);
     assert_eq!(
         summary,
-        format!("8 system · 6 apps · 3 firmware · {}", format_bytes(expected_bytes))
+        format!(
+            "8 system · 6 apps · 3 firmware · {}",
+            format_bytes(expected_bytes)
+        )
     );
 
     let wide = window_header(
@@ -418,7 +429,10 @@ fn check_full_four_sources_happy_path() {
         log.contains("Steam installs org.freedesktop.Platform.GL32.nvidia-570-133-07"),
         "{log}"
     );
-    assert!(log.contains("Using offline cached flatpak metadata"), "{log}");
+    assert!(
+        log.contains("Using offline cached flatpak metadata"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -440,20 +454,21 @@ fn check_empty_up_to_date_and_fwupd_exit_2_no_updates() {
         h.run_check(&rt, false);
 
         assert!(h.state.updates_listed_at.is_none());
-        assert_eq!(
-            h.phases,
-            vec!["Idle", "Authenticating", "Checking", "Idle"]
-        );
+        assert_eq!(h.phases, vec!["Idle", "Authenticating", "Checking", "Idle"]);
         // Never called dnf repoquery on an empty package list.
-        assert!(!rt
-            .local_calls()
-            .iter()
-            .any(|(prog, _)| prog == "dnf"));
+        assert!(!rt.local_calls().iter().any(|(prog, _)| prog == "dnf"));
 
-        let Phase::Idle(ref screen @ IdleScreen::Current { ref checked_at, ref detail }) =
-            h.state.phase
+        let Phase::Idle(
+            ref screen @ IdleScreen::Current {
+                ref checked_at,
+                ref detail,
+            },
+        ) = h.state.phase
         else {
-            panic!("expected clean Current idle for {fwupd_fixture}, got {:?}", h.state.phase);
+            panic!(
+                "expected clean Current idle for {fwupd_fixture}, got {:?}",
+                h.state.phase
+            );
         };
         assert_eq!(checked_at, "just now");
         assert!(detail.is_none());
@@ -469,7 +484,11 @@ fn check_empty_up_to_date_and_fwupd_exit_2_no_updates() {
 #[test]
 fn check_dnf_repo_error_with_other_sources_succeeding_shows_ready_banner() {
     let rt = FakeRuntime::new();
-    rt.push_helper_fixture(HelperCommand::CheckDnf, "dnf/check_update_repo_error.txt", 1);
+    rt.push_helper_fixture(
+        HelperCommand::CheckDnf,
+        "dnf/check_update_repo_error.txt",
+        1,
+    );
     rt.push_flatpak_appstream_ok();
     rt.push_flatpak_query(
         true,
@@ -495,17 +514,31 @@ fn check_dnf_repo_error_with_other_sources_succeeding_shows_ready_banner() {
     else {
         panic!("expected Ready with soft banner, got {:?}", h.state.phase);
     };
-    assert_eq!(soft_errors, &vec!["dnf check-update failed (exit 1)".to_string()]);
-    assert_eq!(soft_error_banner_title(soft_errors.len()), "1 source could not be checked");
+    assert_eq!(
+        soft_errors,
+        &vec!["dnf check-update failed (exit 1)".to_string()]
+    );
+    assert_eq!(
+        soft_error_banner_title(soft_errors.len()),
+        "1 source could not be checked"
+    );
     assert_eq!(packages.len(), 5); // 3 user flatpak + 2 fwupd text devices
-    assert!(h.console.full_text().contains("Curl error (6)"), "{}", h.console.full_text());
+    assert!(
+        h.console.full_text().contains("Curl error (6)"),
+        "{}",
+        h.console.full_text()
+    );
 }
 
 #[test]
 fn check_all_sources_fail_or_fwupd_corrupt_surfaces_warning_idle() {
     // 1) All backends fail: DNF repo error + both Flatpaks Err + fwupdmgr missing
     let rt = FakeRuntime::new();
-    rt.push_helper_fixture(HelperCommand::CheckDnf, "dnf/check_update_repo_error.txt", 1);
+    rt.push_helper_fixture(
+        HelperCommand::CheckDnf,
+        "dnf/check_update_repo_error.txt",
+        1,
+    );
     rt.push_flatpak_appstream_ok();
     rt.push_flatpak_query(true, Err("flatpak user offline".into()));
     rt.push_flatpak_query(false, Err("flatpak system offline".into()));
@@ -519,13 +552,23 @@ fn check_all_sources_fail_or_fwupd_corrupt_surfaces_warning_idle() {
     let mut h = FlowHarness::default();
     h.run_check(&rt, false);
 
-    let Phase::Idle(ref screen @ IdleScreen::Warning { title, ref detail, .. }) = h.state.phase
+    let Phase::Idle(
+        ref screen @ IdleScreen::Warning {
+            title, ref detail, ..
+        },
+    ) = h.state.phase
     else {
         panic!("expected Warning idle, got {:?}", h.state.phase);
     };
     assert_eq!(title, "Could not check all sources");
-    assert!(detail.contains("dnf check-update failed (exit 1)"), "{detail}");
-    assert!(detail.contains("flatpak user: flatpak user offline"), "{detail}");
+    assert!(
+        detail.contains("dnf check-update failed (exit 1)"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("flatpak user: flatpak user offline"),
+        "{detail}"
+    );
     assert!(detail.contains("fwupd not available"), "{detail}");
     assert_eq!(soft_error_banner_title(4), "4 sources could not be checked");
 
@@ -541,7 +584,11 @@ fn check_all_sources_fail_or_fwupd_corrupt_surfaces_warning_idle() {
     rt2.push_flatpak_empty(true);
     rt2.push_flatpak_empty(false);
     rt2.push_helper_lines(HelperCommand::CheckFwupdRefresh, vec![], Ok(0));
-    rt2.push_helper_fixture(HelperCommand::CheckFwupd, "fwupd/get_updates_corrupt.txt", 2);
+    rt2.push_helper_fixture(
+        HelperCommand::CheckFwupd,
+        "fwupd/get_updates_corrupt.txt",
+        2,
+    );
 
     let mut h2 = FlowHarness::default();
     h2.run_check(&rt2, false);
@@ -554,7 +601,11 @@ fn check_all_sources_fail_or_fwupd_corrupt_surfaces_warning_idle() {
 #[test]
 fn check_dnf5_table_survives_repoquery_error() {
     let rt = FakeRuntime::new();
-    rt.push_helper_fixture(HelperCommand::CheckDnf, "dnf/check_update_dnf5_table.txt", 100);
+    rt.push_helper_fixture(
+        HelperCommand::CheckDnf,
+        "dnf/check_update_dnf5_table.txt",
+        100,
+    );
     rt.push_local_lines(
         "dnf",
         dnf::REPOQUERY_UPGRADES_ARGS,
@@ -565,7 +616,11 @@ fn check_dnf5_table_survives_repoquery_error() {
     rt.push_flatpak_empty(true);
     rt.push_flatpak_empty(false);
     rt.push_helper_lines(HelperCommand::CheckFwupdRefresh, vec![], Ok(0));
-    rt.push_helper_fixture(HelperCommand::CheckFwupd, "fwupd/get_updates_no_updates.txt", 2);
+    rt.push_helper_fixture(
+        HelperCommand::CheckFwupd,
+        "fwupd/get_updates_no_updates.txt",
+        2,
+    );
 
     let mut h = FlowHarness::default();
     h.run_check(&rt, false);
@@ -576,7 +631,10 @@ fn check_dnf5_table_survives_repoquery_error() {
         soft_errors,
     } = &h.state.phase
     else {
-        panic!("expected Ready despite repoquery error, got {:?}", h.state.phase);
+        panic!(
+            "expected Ready despite repoquery error, got {:?}",
+            h.state.phase
+        );
     };
     assert!(soft_errors.is_empty());
     assert!(!packages.is_empty());
@@ -593,7 +651,9 @@ fn check_dnf5_table_survives_repoquery_error() {
 fn check_polkit_auth_denied_and_helper_spawn_error_recover_on_retry() {
     let rt = FakeRuntime::new();
     rt.push_ensure_session(Err(SessionError::AuthDenied));
-    rt.push_ensure_session(Err(SessionError::HelperNotFound("/usr/bin/fedora-updater".into())));
+    rt.push_ensure_session(Err(SessionError::HelperNotFound(
+        "/usr/bin/fedora-updater".into(),
+    )));
     push_happy_four_source_check(&rt);
 
     let mut h = FlowHarness::default();
@@ -744,7 +804,9 @@ fn apply_full_four_sources_order_live_draws_preview_and_reboot() {
     assert_eq!(failed, 0);
     assert!(failure_reasons.is_empty());
     assert_eq!(packages.len(), 13);
-    assert!(packages.iter().all(|p| p.status == PackageStatus::Completed));
+    assert!(packages
+        .iter()
+        .all(|p| p.status == PackageStatus::Completed));
 
     let subtitle = done_header_subtitle(0, 13, 4, 6, 3, duration);
     let hdr = window_header(
@@ -755,7 +817,11 @@ fn apply_full_four_sources_order_live_draws_preview_and_reboot() {
         false,
     );
     assert_eq!(hdr.title, "All Updates Applied");
-    assert!(hdr.subtitle.contains("4 system / 6 apps / 3 firmware"), "{}", hdr.subtitle);
+    assert!(
+        hdr.subtitle.contains("4 system / 6 apps / 3 firmware"),
+        "{}",
+        hdr.subtitle
+    );
 }
 
 #[test]
@@ -905,12 +971,22 @@ fn apply_partial_failure_dnf_dep_conflict_while_flatpak_and_fwupd_succeed() {
         false,
     );
     assert_eq!(hdr.title, "Updates Finished With Problems");
-    assert!(h.console.full_text().contains("Problem 2: problem with installed package"));
+    assert!(h
+        .console
+        .full_text()
+        .contains("Problem 2: problem with installed package"));
 
     h.dispatch(Event::ResetToIdle);
-    let Phase::Idle(ref screen @ IdleScreen::Warning { title, ref detail, .. }) = h.state.phase
+    let Phase::Idle(
+        ref screen @ IdleScreen::Warning {
+            title, ref detail, ..
+        },
+    ) = h.state.phase
     else {
-        panic!("expected Warning idle after ResetToIdle, got {:?}", h.state.phase);
+        panic!(
+            "expected Warning idle after ResetToIdle, got {:?}",
+            h.state.phase
+        );
     };
     assert_eq!(title, "Some updates failed");
     assert!(detail.contains("Problem 1:"), "{detail}");
@@ -1006,7 +1082,10 @@ fn apply_flatpak_user_failure_while_dnf_and_flatpak_system_succeed() {
         ..
     } = &h.state.phase
     else {
-        panic!("expected Done with FlatpakUser partial failure, got {:?}", h.state.phase);
+        panic!(
+            "expected Done with FlatpakUser partial failure, got {:?}",
+            h.state.phase
+        );
     };
     assert_eq!(*failed, 3);
     assert!(!*needs_reboot);
@@ -1049,7 +1128,11 @@ fn apply_total_failures_surface_actionable_reasons_and_preserve_console() {
 
     // 2) Firmware battery error total failure
     let rt_batt = FakeRuntime::new();
-    rt_batt.push_helper_fixture(HelperCommand::ApplyFwupd, "fwupd/apply_battery_error.txt", 1);
+    rt_batt.push_helper_fixture(
+        HelperCommand::ApplyFwupd,
+        "fwupd/apply_battery_error.txt",
+        1,
+    );
     rt_batt.push_helper_fixture(
         HelperCommand::CheckFwupdReboot,
         "fwupd/check_reboot_needed_false.json",
@@ -1076,8 +1159,9 @@ fn apply_total_failures_surface_actionable_reasons_and_preserve_console() {
         "flatpak/apply_remote_error.txt",
         1,
     );
-    let mut h_fp =
-        FlowHarness::ready(flatpak_check_from_fixture("flatpak/check_user_normal.json", None).packages);
+    let mut h_fp = FlowHarness::ready(
+        flatpak_check_from_fixture("flatpak/check_user_normal.json", None).packages,
+    );
     h_fp.run_apply(&rt_fp);
     assert!(matches!(
         &h_fp.state.phase,
@@ -1095,7 +1179,12 @@ fn apply_empty_package_list_and_polkit_denied_retry_apply() {
     let rt_empty = FakeRuntime::new();
     let (tx, rx) = async_channel::unbounded();
     let mut h_empty = FlowHarness::default();
-    execute_apply(&tx, ApplyRequest::full_live(vec![]), &rt_empty, &WorkCancel::new());
+    execute_apply(
+        &tx,
+        ApplyRequest::full_live(vec![]),
+        &rt_empty,
+        &WorkCancel::new(),
+    );
     drop(tx);
     h_empty.drain(&rx);
     assert_eq!(rt_empty.ensure_session_calls(), 0);
@@ -1165,7 +1254,9 @@ fn cancel_during_auth_and_mid_check_drops_late_events() {
 
     let (tx1, rx1) = async_channel::unbounded();
     let cancel1 = run_check_all_with(tx1, rt1.clone());
-    hit_rx.recv_timeout(Duration::from_secs(5)).expect("worker entered ensure_session");
+    hit_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker entered ensure_session");
     cancel1.cancel();
     h1.dispatch(Event::CancelAuth);
     let _ = gate_tx.send(());
@@ -1199,7 +1290,9 @@ fn cancel_during_auth_and_mid_check_drops_late_events() {
     h2.dispatch(Event::StartCheck { then_apply: false });
     let (tx2, rx2) = async_channel::unbounded();
     let cancel2 = run_check_all_with(tx2, rt2.clone());
-    hit2_rx.recv_timeout(Duration::from_secs(5)).expect("worker reached line 5");
+    hit2_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker reached line 5");
     cancel2.cancel();
     let _ = gate2_tx.send(());
     wait_until_rx_closed(&mut h2, &rx2);
@@ -1254,17 +1347,31 @@ fn stop_before_install_vs_stop_during_rpm_apply() {
     let mut h_dl = FlowHarness::ready(initial_pkgs());
     h_dl.dispatch(Event::StartApply);
     let (tx_dl, rx_dl) = async_channel::unbounded();
-    let cancel_dl = run_apply_with(tx_dl, ApplyRequest::full_live(h_dl.state.packages().to_vec()), rt_dl);
+    let cancel_dl = run_apply_with(
+        tx_dl,
+        ApplyRequest::full_live(h_dl.state.packages().to_vec()),
+        rt_dl,
+    );
 
-    hit_dl_rx.recv_timeout(Duration::from_secs(5)).expect("reached download line");
+    hit_dl_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("reached download line");
     h_dl.drain(&rx_dl);
     let during_tx_dl = match &h_dl.state.phase {
         Phase::Running(r) => {
             assert!(!r.is_applying(), "expected Download pass, got {:?}", r.pass);
             assert_eq!(run_heading(&r.phase_label, r.pass), "Downloading");
-            let title = now_playing_title(&r.packages, r.active_index, r.current_name.as_deref(), &r.phase_label);
+            let title = now_playing_title(
+                &r.packages,
+                r.active_index,
+                r.current_name.as_deref(),
+                &r.phase_label,
+            );
             assert_eq!(title, "firefox");
-            assert_eq!(now_playing_subtitle(&title, &r.phase_label, r.current_source), "Downloading packages · System");
+            assert_eq!(
+                now_playing_subtitle(&title, &r.phase_label, r.current_source),
+                "Downloading packages · System"
+            );
             let (foot, meta) = running_progress_captions(r.current_source, 2, 4, r.pass);
             assert_eq!(foot, "System · 2 of 4 downloaded");
             assert_eq!(meta, "2 downloaded · 2 remaining");
@@ -1319,20 +1426,34 @@ fn stop_before_install_vs_stop_during_rpm_apply() {
     let mut h_ap = FlowHarness::ready(initial_pkgs());
     h_ap.dispatch(Event::StartApply);
     let (tx_ap, rx_ap) = async_channel::unbounded();
-    let cancel_ap = run_apply_with(tx_ap, ApplyRequest::full_live(h_ap.state.packages().to_vec()), rt_ap);
+    let cancel_ap = run_apply_with(
+        tx_ap,
+        ApplyRequest::full_live(h_ap.state.packages().to_vec()),
+        rt_ap,
+    );
 
-    hit_ap_rx.recv_timeout(Duration::from_secs(5)).expect("reached apply transaction line");
+    hit_ap_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("reached apply transaction line");
     h_ap.drain(&rx_ap);
     let during_tx_ap = match &h_ap.state.phase {
         Phase::Running(r) => {
             assert!(r.is_applying(), "expected Apply pass");
             assert_eq!(run_heading(&r.phase_label, r.pass), "Applying");
             assert_eq!(
-                r.packages.iter().find(|p| p.name == "openssl").unwrap().status,
+                r.packages
+                    .iter()
+                    .find(|p| p.name == "openssl")
+                    .unwrap()
+                    .status,
                 PackageStatus::Completed
             );
             assert_eq!(
-                r.packages.iter().find(|p| p.name == "kernel-core").unwrap().status,
+                r.packages
+                    .iter()
+                    .find(|p| p.name == "kernel-core")
+                    .unwrap()
+                    .status,
                 PackageStatus::Installing
             );
             let dlg = stop_update_dialog();
@@ -1419,7 +1540,12 @@ fn stale_ready_list_over_24h_refreshes_and_auto_applies() {
     h.state = AppState {
         updates_listed_at: Some(t0),
         phase: Phase::Ready {
-            packages: vec![Package::new_dnf("firefox", "x86_64", "140.0-1.fc44", "updates")],
+            packages: vec![Package::new_dnf(
+                "firefox",
+                "x86_64",
+                "140.0-1.fc44",
+                "updates",
+            )],
             soft_errors: vec![],
         },
         ..Default::default()
@@ -1430,7 +1556,11 @@ fn stale_ready_list_over_24h_refreshes_and_auto_applies() {
     rt.push_flatpak_empty(true);
     rt.push_flatpak_empty(false);
     rt.push_helper_lines(HelperCommand::CheckFwupdRefresh, vec![], Ok(0));
-    rt.push_helper_fixture(HelperCommand::CheckFwupd, "fwupd/get_updates_no_updates.txt", 2);
+    rt.push_helper_fixture(
+        HelperCommand::CheckFwupd,
+        "fwupd/get_updates_no_updates.txt",
+        2,
+    );
 
     h.run_check(&rt, true);
     assert!(!h.state.apply_when_ready);
@@ -1458,7 +1588,12 @@ fn systemctl_reboot_inhibitor_logind_spawn_error_and_retry_recovery() {
         1,
     );
     // 3) Spawn failure
-    rt.push_local_lines("systemctl", &["reboot"], vec![], Err("No such file or directory".into()));
+    rt.push_local_lines(
+        "systemctl",
+        &["reboot"],
+        vec![],
+        Err("No such file or directory".into()),
+    );
     // 4) Retry succeeds
     rt.push_local_lines("systemctl", &["reboot"], vec![], Ok(0));
 
@@ -1540,10 +1675,9 @@ struct FwupdDbusCheckFixture {
 #[test]
 fn native_fwupd_dbus_check_apply_history_and_battery_safety_flows() {
     // 1) Parse offline D-Bus fixtures (`fwupd/dbus_devices_and_upgrades.json` + `dbus_history.json`).
-    let check_fx: FwupdDbusCheckFixture = serde_json::from_value(read_fixture_value(
-        "fwupd/dbus_devices_and_upgrades.json",
-    ))
-    .expect("deserialize fwupd dbus fixture");
+    let check_fx: FwupdDbusCheckFixture =
+        serde_json::from_value(read_fixture_value("fwupd/dbus_devices_and_upgrades.json"))
+            .expect("deserialize fwupd dbus fixture");
     assert_eq!(check_fx.devices.len(), 3);
     assert!(devices_need_reboot(&check_fx.devices));
 
@@ -1607,7 +1741,9 @@ fn native_fwupd_dbus_check_apply_history_and_battery_safety_flows() {
     assert_eq!(rt.fwupd_dbus_check_calls(), 1);
     assert!(
         !rt.helper_calls().contains(&HelperCommand::CheckFwupd)
-            && !rt.helper_calls().contains(&HelperCommand::CheckFwupdRefresh),
+            && !rt
+                .helper_calls()
+                .contains(&HelperCommand::CheckFwupdRefresh),
         "native fwupd D-Bus must bypass fwupdmgr helper checks: {:?}",
         rt.helper_calls()
     );
@@ -1675,7 +1811,11 @@ fn native_fwupd_dbus_check_apply_history_and_battery_safety_flows() {
                 "{:?}",
                 failure_reasons
             );
-            assert!(failure_reasons[0].contains("AC power"), "{:?}", failure_reasons);
+            assert!(
+                failure_reasons[0].contains("AC power"),
+                "{:?}",
+                failure_reasons
+            );
         }
         other => panic!("expected partial-failure Done, got {other:?}"),
     }
@@ -1688,7 +1828,9 @@ fn native_logind_reboot_inhibitor_guard_and_cli_fallback() {
             .expect("deserialize logind inhibitors fixture");
     let preflight = RebootPreflight::from_raw("yes", inhibitors);
     assert_eq!(preflight.blockers.len(), 1);
-    let detail = preflight.blocking_detail().expect("shutdown blocker detail");
+    let detail = preflight
+        .blocking_detail()
+        .expect("shutdown blocker detail");
     assert!(detail.contains("dnf5daemon-server"), "{detail}");
     assert!(detail.contains("Installing system updates"), "{detail}");
 
@@ -1866,8 +2008,12 @@ fn native_flatpak_transaction_apply_telemetry_extensions_and_appstream_summary()
         tx_fx.non_fatal_details,
         FLATPAK_TRANSACTION_ERROR_DETAILS_NON_FATAL
     );
-    let (_, cont_fatal) =
-        err_tracker.on_operation_error(&tx_fx.ops[0], "Socket I/O timed out", tx_fx.fatal_details, false);
+    let (_, cont_fatal) = err_tracker.on_operation_error(
+        &tx_fx.ops[0],
+        "Socket I/O timed out",
+        tx_fx.fatal_details,
+        false,
+    );
     assert!(!cont_fatal);
 
     // 3) Full native apply pipeline for FlatpakUser + FlatpakSystem bypasses CLI and ensure_session.
@@ -1949,7 +2095,10 @@ fn native_flatpak_transaction_apply_telemetry_extensions_and_appstream_summary()
     assert!(h.saw_apply_pass);
 
     let full = h.console.full_text();
-    assert!(!full.contains("15%…"), "redraw ticks must stay out of log: {full}");
+    assert!(
+        !full.contains("15%…"),
+        "redraw ticks must stay out of log: {full}"
+    );
     assert!(full.contains("Prepared 3 Flatpak operation(s)"), "{full}");
 
     assert!(matches!(
@@ -1987,7 +2136,12 @@ fn native_flatpak_transaction_cancel_and_cli_fallback() {
     h_cancel.dispatch(Event::StartApply);
     let (tx, rx) = async_channel::unbounded();
     let cancel_token = WorkCancel::new();
-    execute_apply(&tx, ApplyRequest::full_live(pkgs.clone()), &rt_cancel, &cancel_token);
+    execute_apply(
+        &tx,
+        ApplyRequest::full_live(pkgs.clone()),
+        &rt_cancel,
+        &cancel_token,
+    );
     drop(tx);
     h_cancel.drain(&rx);
 
@@ -2041,15 +2195,17 @@ fn native_flatpak_transaction_cancel_and_cli_fallback() {
 
     // 3) Actionable fatal native error is reported without invoking CLI fallback.
     let rt_err = FakeRuntime::new();
-    let one_pkg = vec![flatpak_check_from_fixture("flatpak/check_user_normal.json", None)
-        .packages[0]
-        .clone()];
+    let one_pkg = vec![
+        flatpak_check_from_fixture("flatpak/check_user_normal.json", None).packages[0].clone(),
+    ];
     rt_err.push_flatpak_native_apply(FlatpakNativeApplyStep {
         lines: vec!["error: Failed to update org.signal.Signal: Socket I/O timed out".into()],
         draws: vec![],
         hints: vec![],
         on_start: None,
-        outcome: NativeOutcome::Handled(Err("Failed to update org.signal.Signal: Socket I/O timed out".into())),
+        outcome: NativeOutcome::Handled(Err(
+            "Failed to update org.signal.Signal: Socket I/O timed out".into(),
+        )),
     });
     let mut h_err = FlowHarness::ready(one_pkg);
     h_err.run_apply(&rt_err);
@@ -2070,9 +2226,10 @@ struct DnfDbusCheckFixture {
 fn packages_from_dnf_dbus_fixtures() -> Vec<Package> {
     let upgrades = parse_list_fd_ndjson(&read_fixture("dnf_dbus/list_fd_stream.ndjson"))
         .expect("parse list_fd_stream.ndjson");
-    let extra: DnfDbusCheckFixture =
-        serde_json::from_value(read_fixture_value("dnf_dbus/check_upgrades_and_advisories.json"))
-            .expect("parse check_upgrades_and_advisories.json");
+    let extra: DnfDbusCheckFixture = serde_json::from_value(read_fixture_value(
+        "dnf_dbus/check_upgrades_and_advisories.json",
+    ))
+    .expect("parse check_upgrades_and_advisories.json");
     packages_from_dnf_dbus(&upgrades, &extra.installed, &extra.advisories)
 }
 
@@ -2098,10 +2255,7 @@ fn native_dnf5daemon_zero_auth_check_cves_and_selective_apply() {
             && a.bugzillas.iter().any(|b| b == "RHBZ#2458001")
     }));
 
-    let kernel = pkgs
-        .iter()
-        .find(|p| p.name == "kernel-core")
-        .unwrap();
+    let kernel = pkgs.iter().find(|p| p.name == "kernel-core").unwrap();
     assert!(dnf::package_implies_reboot(&kernel.name));
 
     let rt = FakeRuntime::new();
@@ -2302,10 +2456,7 @@ fn native_dnf5daemon_offline_on_reboot_and_download_only_modes() {
     assert_eq!(dl_calls[0].1, ApplyMode::DownloadOnly);
     assert!(rt_dl.local_calls().is_empty());
     assert!(rt_dl.helper_calls().is_empty());
-    assert!(h_dl
-        .console
-        .lines()
-        .any(|l| l.contains("Download Only")));
+    assert!(h_dl.console.lines().any(|l| l.contains("Download Only")));
     assert!(matches!(
         &h_dl.state.phase,
         Phase::Done {
@@ -2549,7 +2700,10 @@ fn native_merged_dnf_and_fwupd_history_timeline() {
 
 #[test]
 fn native_apply_errors_are_logged_to_activity_console_without_duplication() {
-    let dnf_pkg = packages_from_dnf_dbus_fixtures().into_iter().next().expect("dnf pkg");
+    let dnf_pkg = packages_from_dnf_dbus_fixtures()
+        .into_iter()
+        .next()
+        .expect("dnf pkg");
     let fp_pkg = flatpak_check_from_fixture("flatpak/check_user_normal.json", None)
         .packages
         .into_iter()
@@ -2598,7 +2752,7 @@ fn native_apply_errors_are_logged_to_activity_console_without_duplication() {
         lines: vec!["Installing System Firmware 0.1.32…".into()],
         hints: vec![],
         outcome: NativeOutcome::Handled(Err(
-            "System battery is too low (10% < 25% required)".into(),
+            "System battery is too low (10% < 25% required)".into()
         )),
     });
     rt_unlogged.push_fwupd_dbus_reboot_needed(NativeOutcome::Handled(Ok(false)));
@@ -2650,9 +2804,7 @@ fn native_apply_errors_are_logged_to_activity_console_without_duplication() {
         draws: vec![],
         hints: vec![],
         on_start: None,
-        outcome: NativeOutcome::Handled(Err(
-            "Failed to update org.signal.Signal: aborted".into(),
-        )),
+        outcome: NativeOutcome::Handled(Err("Failed to update org.signal.Signal: aborted".into())),
     });
     rt_logged.push_fwupd_dbus_apply(FwupdDbusApplyStep {
         lines: vec!["error: Capsule rejected".into()],
@@ -2705,7 +2857,10 @@ fn disabled_source_is_skipped_cleanly_without_warnings() {
     rt.push_flatpak_appstream_ok();
     rt.push_flatpak_query(
         true,
-        Ok(flatpak_check_from_fixture("flatpak/check_user_normal.json", None)),
+        Ok(flatpak_check_from_fixture(
+            "flatpak/check_user_normal.json",
+            None,
+        )),
     );
     rt.push_flatpak_query(
         false,
@@ -2734,7 +2889,10 @@ fn disabled_source_is_skipped_cleanly_without_warnings() {
             packages,
             soft_errors,
         } => {
-            assert!(soft_errors.is_empty(), "expected zero warnings, got {soft_errors:?}");
+            assert!(
+                soft_errors.is_empty(),
+                "expected zero warnings, got {soft_errors:?}"
+            );
             assert!(!packages.is_empty());
             assert!(packages.iter().all(|p| p.source != UpdateSource::Firmware));
         }
@@ -2746,7 +2904,10 @@ fn disabled_source_is_skipped_cleanly_without_warnings() {
     rt_no_dnf.push_flatpak_appstream_ok();
     rt_no_dnf.push_flatpak_query(
         true,
-        Ok(flatpak_check_from_fixture("flatpak/check_user_normal.json", None)),
+        Ok(flatpak_check_from_fixture(
+            "flatpak/check_user_normal.json",
+            None,
+        )),
     );
     rt_no_dnf.push_flatpak_empty(false);
 
@@ -2770,7 +2931,9 @@ fn disabled_source_is_skipped_cleanly_without_warnings() {
             soft_errors,
         } => {
             assert!(soft_errors.is_empty());
-            assert!(packages.iter().all(|p| p.source == UpdateSource::FlatpakUser));
+            assert!(packages
+                .iter()
+                .all(|p| p.source == UpdateSource::FlatpakUser));
         }
         other => panic!("expected Phase::Ready, got {other:?}"),
     }
@@ -2780,11 +2943,16 @@ fn disabled_source_is_skipped_cleanly_without_warnings() {
 fn single_source_soft_failure_isolated_while_other_enabled_sources_succeed() {
     let rt = FakeRuntime::new();
     rt.set_dnf_dbus_available(true);
-    rt.push_dnf_dbus_check(NativeOutcome::Handled(Err("DNF repo metadata expired".into())));
+    rt.push_dnf_dbus_check(NativeOutcome::Handled(Err(
+        "DNF repo metadata expired".into()
+    )));
     rt.push_flatpak_appstream_ok();
     rt.push_flatpak_query(
         true,
-        Ok(flatpak_check_from_fixture("flatpak/check_user_normal.json", None)),
+        Ok(flatpak_check_from_fixture(
+            "flatpak/check_user_normal.json",
+            None,
+        )),
     );
     rt.push_flatpak_empty(false);
 
@@ -2806,7 +2974,9 @@ fn single_source_soft_failure_isolated_while_other_enabled_sources_succeed() {
         } => {
             assert_eq!(soft_errors, &vec!["DNF repo metadata expired".to_string()]);
             assert!(!packages.is_empty());
-            assert!(packages.iter().all(|p| p.source == UpdateSource::FlatpakUser));
+            assert!(packages
+                .iter()
+                .all(|p| p.source == UpdateSource::FlatpakUser));
         }
         other => panic!("expected Phase::Ready, got {other:?}"),
     }
@@ -2989,7 +3159,10 @@ fn homebrew_zero_auth_check_and_selective_apply_stream_progress_and_envs() {
         .iter()
         .any(|(k, v)| k == "HOMEBREW_NO_ENV_HINTS" && v == "1"));
 
-    assert!(h.console.full_text().contains("[brew] ==> Upgrading ripgrep"));
+    assert!(h
+        .console
+        .full_text()
+        .contains("[brew] ==> Upgrading ripgrep"));
 
     match &h.state.phase {
         Phase::Done {
@@ -3001,7 +3174,9 @@ fn homebrew_zero_auth_check_and_selective_apply_stream_progress_and_envs() {
             assert_eq!(*failed, 0);
             assert!(!needs_reboot);
             assert_eq!(packages.len(), 2);
-            assert!(packages.iter().all(|p| p.status == PackageStatus::Completed));
+            assert!(packages
+                .iter()
+                .all(|p| p.status == PackageStatus::Completed));
         }
         other => panic!("expected Phase::Done, got {other:?}"),
     }
@@ -3028,8 +3203,7 @@ fn homebrew_download_only_fetches_and_offline_on_reboot_skips_cleanly() {
         LINUXBREW_SYSTEM_PATH,
         &["fetch", "ripgrep"],
         vec![
-            "==> Downloading https://ghcr.io/v2/homebrew/core/ripgrep/blobs/sha256:abcd1234"
-                .into(),
+            "==> Downloading https://ghcr.io/v2/homebrew/core/ripgrep/blobs/sha256:abcd1234".into(),
         ],
         Ok(0),
     );
@@ -3045,7 +3219,11 @@ fn homebrew_download_only_fetches_and_offline_on_reboot_skips_cleanly() {
     let cancel = WorkCancel::new();
     execute_apply(
         &tx,
-        ApplyRequest::full_with_mode_and_config(vec![pkg.clone()], ApplyMode::DownloadOnly, cfg.clone()),
+        ApplyRequest::full_with_mode_and_config(
+            vec![pkg.clone()],
+            ApplyMode::DownloadOnly,
+            cfg.clone(),
+        ),
         &rt_dl,
         &cancel,
     );
@@ -3256,7 +3434,13 @@ fn homebrew_soft_errors_and_partial_failure_isolate_cleanly() {
         "homebrew/core",
         false,
     );
-    let fd = Package::new_homebrew("fd", Some("10.1.0".into()), "10.2.0", "homebrew/core", false);
+    let fd = Package::new_homebrew(
+        "fd",
+        Some("10.1.0".into()),
+        "10.2.0",
+        "homebrew/core",
+        false,
+    );
     let rt_fail = FakeRuntime::new();
     rt_fail.set_brew_available(true);
     rt_fail.push_local_fixture(
@@ -3336,10 +3520,9 @@ fn gnome_extensions_silently_skipped_when_session_dbus_absent() {
 fn gnome_extensions_zero_auth_check_and_selective_apply_surface_relogin_without_reboot() {
     let rt = FakeRuntime::new();
     rt.set_gnome_extensions_available(true);
-    let fixture_pkgs = parse_extensions_json(&read_fixture(
-        "gnome_extensions/list_extensions_mixed.json",
-    ))
-    .expect("mixed extensions fixture parses");
+    let fixture_pkgs =
+        parse_extensions_json(&read_fixture("gnome_extensions/list_extensions_mixed.json"))
+            .expect("mixed extensions fixture parses");
     rt.push_gnome_extensions_check(NativeOutcome::Handled(Ok(fixture_pkgs)));
 
     let mut cfg = SourceConfig::all_enabled();
@@ -3568,7 +3751,9 @@ fn gnome_extensions_soft_error_mode_skips_disabled_pref_and_work_cancel() {
             assert_eq!(packages.len(), 1);
             assert_eq!(packages[0].source, UpdateSource::Dnf);
             assert_eq!(soft_errors.len(), 1);
-            assert!(soft_errors[0].contains("gnome-ext") || soft_errors[0].contains("ListExtensions"));
+            assert!(
+                soft_errors[0].contains("gnome-ext") || soft_errors[0].contains("ListExtensions")
+            );
         }
         other => panic!("expected Phase::Ready, got {other:?}"),
     }
@@ -3704,11 +3889,18 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
     cfg.disable("homebrew");
     cfg.disable("firmware");
 
-    assert!(!check_requires_helper_auth(true, false, &SourceConfig::all_enabled()));
+    assert!(!check_requires_helper_auth(
+        true,
+        false,
+        &SourceConfig::all_enabled()
+    ));
 
     let mut h = FlowHarness::new();
     h.dispatch(Event::StartCheck { then_apply: false });
-    assert_eq!(session_started_purpose(&h.state.phase), Some(fedora_updater::model::AuthPurpose::Check));
+    assert_eq!(
+        session_started_purpose(&h.state.phase),
+        Some(fedora_updater::model::AuthPurpose::Check)
+    );
     let (tx, rx) = async_channel::unbounded();
     execute_check_all_with_config(&tx, &rt, &WorkCancel::new(), &cfg);
     drop(tx);
@@ -3731,9 +3923,7 @@ fn atomic_ostree_host_check_apply_cancel_modes_and_classic_isolation() {
         } => {
             assert!(soft_errors.is_empty(), "{soft_errors:?}");
             assert_eq!(packages.len(), 7);
-            assert!(packages
-                .iter()
-                .all(|p| p.source == UpdateSource::RpmOstree));
+            assert!(packages.iter().all(|p| p.source == UpdateSource::RpmOstree));
             assert!(packages
                 .iter()
                 .any(|p| p.name == "htop" && p.detail.to_ascii_lowercase().contains("layered")));
@@ -4158,9 +4348,7 @@ fn containers_opt_in_discovery_handles_empty_dedup_zero_auth_and_list_errors() {
                 .all(|p| p.source == UpdateSource::Distrobox));
             assert_eq!(packages[3].source, UpdateSource::Toolbx);
             assert!(packages.iter().all(|p| p.old_version.is_none()));
-            assert!(packages[0]
-                .detail
-                .ends_with("check & update on apply"));
+            assert!(packages[0].detail.ends_with("check & update on apply"));
         }
         other => panic!("expected Phase::Ready with container rows, got {other:?}"),
     }
@@ -4258,7 +4446,15 @@ fn containers_selective_unprivileged_apply_streams_logs_and_keeps_needs_reboot_f
     );
     rt.push_local_fixture(
         TOOLBOX_DEFAULT_PATH,
-        &["run", "--container", "fedora-toolbox-43", "sudo", "dnf", "upgrade", "-y"],
+        &[
+            "run",
+            "--container",
+            "fedora-toolbox-43",
+            "sudo",
+            "dnf",
+            "upgrade",
+            "-y",
+        ],
         "containers/toolbox_upgrade_log.txt",
         0,
     );
@@ -4328,7 +4524,9 @@ fn containers_selective_unprivileged_apply_streams_logs_and_keeps_needs_reboot_f
             assert_eq!(*failed, 0);
             assert!(failure_reasons.is_empty());
             assert_eq!(packages.len(), 2);
-            assert!(packages.iter().all(|p| p.status == PackageStatus::Completed));
+            assert!(packages
+                .iter()
+                .all(|p| p.status == PackageStatus::Completed));
         }
         other => panic!("expected Phase::Done, got {other:?}"),
     }
@@ -4406,9 +4604,7 @@ fn containers_failure_isolation_mode_skips_and_work_cancel() {
             assert_eq!(packages[0].status, PackageStatus::Completed);
             assert_eq!(packages[1].status, PackageStatus::Failed);
             assert!(
-                failure_reasons
-                    .iter()
-                    .any(|r| r.contains("ubuntu-lts")),
+                failure_reasons.iter().any(|r| r.contains("ubuntu-lts")),
                 "{failure_reasons:?}"
             );
         }
@@ -4427,7 +4623,15 @@ fn containers_failure_isolation_mode_skips_and_work_cancel() {
     );
     rt_all_fail.push_local_fixture(
         TOOLBOX_DEFAULT_PATH,
-        &["run", "--container", "fedora-toolbox-43", "sudo", "dnf", "upgrade", "-y"],
+        &[
+            "run",
+            "--container",
+            "fedora-toolbox-43",
+            "sudo",
+            "dnf",
+            "upgrade",
+            "-y",
+        ],
         "containers/upgrade_error.txt",
         1,
     );
@@ -4605,7 +4809,12 @@ fn toolchains_check_selective_apply_and_zero_helper_isolation() {
     rt.set_mise_binary(Some(mise_bin.into()));
 
     rt.push_local_fixture(rustup_bin, &["check"], "toolchains/rustup_check.txt", 100);
-    rt.push_local_fixture(mise_bin, &["outdated", "--json"], "toolchains/mise_outdated.json", 0);
+    rt.push_local_fixture(
+        mise_bin,
+        &["outdated", "--json"],
+        "toolchains/mise_outdated.json",
+        0,
+    );
 
     let mut check_h = FlowHarness::new();
     check_h.dispatch(Event::StartCheck { then_apply: false });
@@ -4615,7 +4824,10 @@ fn toolchains_check_selective_apply_and_zero_helper_isolation() {
     check_h.drain(&rx_c);
 
     let discovered = match &check_h.state.phase {
-        Phase::Ready { packages, soft_errors } => {
+        Phase::Ready {
+            packages,
+            soft_errors,
+        } => {
             assert!(soft_errors.is_empty(), "{soft_errors:?}");
             packages.clone()
         }
@@ -4652,7 +4864,11 @@ fn toolchains_check_selective_apply_and_zero_helper_isolation() {
 
     rt.push_local_fixture(
         rustup_bin,
-        &["update", "--no-self-update", "stable-x86_64-unknown-linux-gnu"],
+        &[
+            "update",
+            "--no-self-update",
+            "stable-x86_64-unknown-linux-gnu",
+        ],
         "toolchains/rustup_update_log.txt",
         0,
     );
@@ -4722,7 +4938,9 @@ fn toolchains_check_selective_apply_and_zero_helper_isolation() {
             assert_eq!(*failed, 0);
             assert!(failure_reasons.is_empty());
             assert_eq!(packages.len(), 4);
-            assert!(packages.iter().all(|p| p.status == PackageStatus::Completed));
+            assert!(packages
+                .iter()
+                .all(|p| p.status == PackageStatus::Completed));
         }
         other => panic!("expected Phase::Done, got {other:?}"),
     }
@@ -4785,7 +5003,10 @@ fn toolchains_edge_cases_rpm_rustup_soft_error_mode_skips_and_cancel() {
     h_fb.drain(&rx_f);
 
     match &h_fb.state.phase {
-        Phase::Ready { packages, soft_errors } => {
+        Phase::Ready {
+            packages,
+            soft_errors,
+        } => {
             assert_eq!(soft_errors.len(), 1);
             assert!(soft_errors[0].contains("mise"), "{soft_errors:?}");
             assert_eq!(packages.len(), 3);
@@ -4856,7 +5077,11 @@ fn toolchains_edge_cases_rpm_rustup_soft_error_mode_skips_and_cancel() {
     rt_cancel.set_mise_binary(Some(mise_bin.into()));
     rt_cancel.push_local_step(
         rustup_bin,
-        &["update", "--no-self-update", "stable-x86_64-unknown-linux-gnu"],
+        &[
+            "update",
+            "--no-self-update",
+            "stable-x86_64-unknown-linux-gnu",
+        ],
         LocalStep {
             lines: vec!["info: downloading component 'rustc' 50%".into()],
             result: Ok(0),
@@ -5032,7 +5257,10 @@ fn custom_hooks_check_apply_cancel_and_never_touch_privileged_helper() {
     //    and reports updates on stdout with exit 0.
     rt.push_local_step(
         "sh",
-        &["-c", "sudo dnf --version >/dev/null; echo 'ripgrep 14.0 -> 14.1'"],
+        &[
+            "-c",
+            "sudo dnf --version >/dev/null; echo 'ripgrep 14.0 -> 14.1'",
+        ],
         LocalStep {
             lines: vec!["ripgrep 14.0 -> 14.1".into()],
             result: Ok(0),
@@ -5168,10 +5396,10 @@ fn custom_hooks_check_apply_cancel_and_never_touch_privileged_helper() {
         "custom hooks must NEVER call HelperCommand / pkexec"
     );
     assert!(matches!(h_apply.state.phase, Phase::Done { failed: 0, .. }));
-    assert!(rt
-        .local_calls()
-        .iter()
-        .any(|(prog, args)| prog == "sh" && args.get(1).is_some_and(|c| c.contains("cargo install-update -a"))));
+    assert!(rt.local_calls().iter().any(|(prog, args)| prog == "sh"
+        && args
+            .get(1)
+            .is_some_and(|c| c.contains("cargo install-update -a"))));
 
     // Mid-apply WorkCancel halts subsequent hooks cleanly (`pkgs` is sorted alphabetically:
     // "Sync dotfiles" runs first, cancels mid-flight, and "Tools & DNF-named hook" never starts).
@@ -5228,7 +5456,10 @@ fn activity_log_emits_version_banner_at_start_of_check_and_apply_runs() {
         .expect("check console has opening banner");
     assert_eq!(
         first_check_line,
-        format!("[orchestrator] {}", format_run_banner("Checking for updates"))
+        format!(
+            "[orchestrator] {}",
+            format_run_banner("Checking for updates")
+        )
     );
     assert!(
         first_check_line.contains(fedora_updater::APP_VERSION),
@@ -5346,11 +5577,7 @@ fn partial_dnf_and_non_live_modes_fail_closed_when_dnf5daemon_unavailable() {
         let rt_mode = FakeRuntime::new();
         rt_mode.set_dnf_dbus_available(false);
         let mut h_mode = FlowHarness::ready(vec![openssl.clone(), vim.clone()]);
-        h_mode.run_apply_mode(
-            &rt_mode,
-            vec![openssl.id.clone(), vim.id.clone()],
-            mode,
-        );
+        h_mode.run_apply_mode(&rt_mode, vec![openssl.id.clone(), vim.id.clone()], mode);
 
         assert_eq!(rt_mode.ensure_session_calls(), 0, "mode={mode:?}");
         assert!(rt_mode.helper_calls().is_empty(), "mode={mode:?}");

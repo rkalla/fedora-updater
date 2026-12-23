@@ -106,7 +106,9 @@ pub fn close_session() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helper_protocol::{split_helper_line, HelperCommand, HelperOutput, HELLO_LINE, LINE_PREFIX};
+    use crate::helper_protocol::{
+        split_helper_line, HelperCommand, HelperOutput, HELLO_LINE, LINE_PREFIX,
+    };
     use crate::privilege::session::SessionEvent;
     use crate::privilege::test_support::{
         start_direct_retry, write_fake_helper, PRIVILEGE_TEST_LOCK,
@@ -283,8 +285,10 @@ done\n"
         assert_ne!(pid3, pid2);
 
         // Case C: SessionError::AuthDenied evicts an otherwise running session.
-        let err_denied: Result<(), SessionError> =
-            with_session_using(|| start_direct_retry(&script), |_| Err(SessionError::AuthDenied));
+        let err_denied: Result<(), SessionError> = with_session_using(
+            || start_direct_retry(&script),
+            |_| Err(SessionError::AuthDenied),
+        );
         assert!(matches!(err_denied, Err(SessionError::AuthDenied)));
         assert!(!session_is_alive(), "AuthDenied must evict pooled session");
 

@@ -129,9 +129,7 @@ pub fn running_source_checklist_for_host(
         .copied()
         .filter(|&cat| {
             running.packages.iter().any(|p| p.source.category() == cat)
-                || running
-                    .current_source
-                    .is_some_and(|s| s.category() == cat)
+                || running.current_source.is_some_and(|s| s.category() == cat)
         })
         .collect();
     running_source_checklist_for_categories_for_host(running, &active_categories, ostree_booted)
@@ -366,8 +364,12 @@ impl Sidebar {
             .css_classes(["navigation-sidebar"])
             .build();
 
-        let (row_all, _, _, count_all) =
-            source_row("source:all", "All Updates", None, Some("view-list-symbolic"));
+        let (row_all, _, _, count_all) = source_row(
+            "source:all",
+            "All Updates",
+            None,
+            Some("view-list-symbolic"),
+        );
         let (row_security, _, _, count_security) =
             source_row("source:security", "Security Fixes", Some("src-sec"), None);
         row_security.set_visible(false);
@@ -629,7 +631,9 @@ impl Sidebar {
         }
         for entry in &self.category_rows {
             if entry.category == SourceCategory::System {
-                entry.title.set_text(entry.category.sidebar_label_for_host(ostree));
+                entry
+                    .title
+                    .set_text(entry.category.sidebar_label_for_host(ostree));
                 if let Some(dot) = &entry.dot {
                     dot.remove_css_class("src-dnf");
                     dot.remove_css_class("src-ostree");

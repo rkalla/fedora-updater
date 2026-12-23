@@ -241,7 +241,10 @@ mod tests {
                     );
                 }
                 HelperCommand::CheckFwupdReboot => {
-                    assert_eq!(argv, &["/usr/bin/fwupdmgr", "check-reboot-needed", "--json"]);
+                    assert_eq!(
+                        argv,
+                        &["/usr/bin/fwupdmgr", "check-reboot-needed", "--json"]
+                    );
                 }
             }
         }

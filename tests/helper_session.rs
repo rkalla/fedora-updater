@@ -243,9 +243,7 @@ fn process_is_dead_or_zombie(pid: i32) -> bool {
 /// must kill grandchildren in the helper's process group.
 #[test]
 fn close_session_does_not_block_when_helper_command_hangs() {
-    let _lock = SESSION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _lock = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cleanup = CloseSessionGuard::new();
 
     let dir = tempfile::tempdir().unwrap();
@@ -335,9 +333,7 @@ done
 
 #[test]
 fn pool_public_api_reuses_and_recovers_with_direct_session() {
-    let _lock = SESSION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _lock = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cleanup = CloseSessionGuard::new();
 
     let dir = tempfile::tempdir().unwrap();
@@ -445,9 +441,7 @@ done
 
 #[test]
 fn real_helper_exits_promptly_on_stdin_eof_without_sigkill() {
-    let _lock = SESSION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _lock = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cleanup = CloseSessionGuard::new();
 
     let _guard = FORK_WRITE_LOCK.read().unwrap();
@@ -474,11 +468,9 @@ fn real_helper_exits_promptly_on_stdin_eof_without_sigkill() {
 }
 
 #[test]
-fn close_recorded_helper_stdin_unblocks_in_flight_command_and_terminates_grandchild_without_sigkill()
-{
-    let _lock = SESSION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+fn close_recorded_helper_stdin_unblocks_in_flight_command_and_terminates_grandchild_without_sigkill(
+) {
+    let _lock = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cleanup = CloseSessionGuard::new();
 
     let dir = tempfile::tempdir().unwrap();
@@ -570,7 +562,10 @@ fn cli_version_and_help_flags_work_without_gui() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stdout.trim(), fedora_updater::cli_version_line(), "{flag}");
-        assert!(stderr.is_empty(), "{flag} stderr should be empty: {stderr:?}");
+        assert!(
+            stderr.is_empty(),
+            "{flag} stderr should be empty: {stderr:?}"
+        );
     }
 
     let _guard = FORK_WRITE_LOCK.read().unwrap();
@@ -581,5 +576,8 @@ fn cli_version_and_help_flags_work_without_gui() {
         .expect("run fedora-updater --help");
     assert!(help.status.success());
     let stderr = String::from_utf8_lossy(&help.stderr);
-    assert!(stderr.contains("--version"), "help missing --version: {stderr:?}");
+    assert!(
+        stderr.contains("--version"),
+        "help missing --version: {stderr:?}"
+    );
 }

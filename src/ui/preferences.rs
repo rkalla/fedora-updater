@@ -108,7 +108,8 @@ pub fn build_preferences_dialog_with_log(
     warn_icon.set_valign(gtk::Align::Center);
     warning_row.add_prefix(&warn_icon);
     all_disabled_group.add(&warning_row);
-    let ostree_booted = availability.contains_key("rpm-ostree") && !availability.contains_key("dnf");
+    let ostree_booted =
+        availability.contains_key("rpm-ostree") && !availability.contains_key("dnf");
     all_disabled_group.set_visible(
         current_prefs
             .source_config()
@@ -188,8 +189,7 @@ pub fn build_preferences_dialog_with_log(
     let hooks_state: Rc<RefCell<Vec<CustomHook>>> =
         Rc::new(RefCell::new(current_prefs.custom_hooks.clone()));
     let rendered_hook_rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::new(RefCell::new(Vec::new()));
-    let hook_switches: Rc<RefCell<Vec<libadwaita::SwitchRow>>> =
-        Rc::new(RefCell::new(Vec::new()));
+    let hook_switches: Rc<RefCell<Vec<libadwaita::SwitchRow>>> = Rc::new(RefCell::new(Vec::new()));
     let hook_delete_buttons: Rc<RefCell<Vec<gtk::Button>>> = Rc::new(RefCell::new(Vec::new()));
 
     let add_hook_content = libadwaita::ButtonContent::builder()
@@ -423,9 +423,11 @@ fn build_run_log_group(
     let log_path_rc = Rc::new(log_path);
     let ignore_retention = Rc::new(Cell::new(false));
     #[cfg(test)]
-    let last_trim_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>> = Rc::new(RefCell::new(None));
+    let last_trim_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>> =
+        Rc::new(RefCell::new(None));
     #[cfg(test)]
-    let last_clear_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>> = Rc::new(RefCell::new(None));
+    let last_clear_dialog: Rc<RefCell<Option<libadwaita::AlertDialog>>> =
+        Rc::new(RefCell::new(None));
 
     let refresh_file_row: Rc<dyn Fn()> = {
         let log_path_rc = log_path_rc.clone();
@@ -628,10 +630,8 @@ fn build_run_log_group(
                 if let (Some(path), Some(analysis)) = (log_path_rc.as_deref(), analysis.as_ref()) {
                     if analysis.has_trimmable_entries() {
                         let body = format_trim_dialog_body(&display_path, analysis);
-                        let alert = libadwaita::AlertDialog::new(
-                            Some("Trim Older Run Logs?"),
-                            Some(&body),
-                        );
+                        let alert =
+                            libadwaita::AlertDialog::new(Some("Trim Older Run Logs?"), Some(&body));
                         alert.add_response("cancel", "Cancel");
                         alert.add_response("keep", "Keep for Now");
                         alert.add_response("trim", "Trim Now");
@@ -642,10 +642,8 @@ fn build_run_log_group(
                         alert.set_default_response(Some("trim"));
                         alert.set_close_response("cancel");
 
-                        let prev_idx = presets
-                            .iter()
-                            .position(|&d| d == prev_days)
-                            .unwrap_or(0) as u32;
+                        let prev_idx =
+                            presets.iter().position(|&d| d == prev_days).unwrap_or(0) as u32;
                         let cutoff_ts = analysis.cutoff_ts;
                         let path_owned = path.to_path_buf();
                         let combo = combo.clone();
@@ -715,9 +713,7 @@ fn build_run_log_group(
                 }
             }
 
-            let clear_preserve = analysis
-                .as_ref()
-                .is_none_or(|a| !a.has_trimmable_entries());
+            let clear_preserve = analysis.as_ref().is_none_or(|a| !a.has_trimmable_entries());
             let update = {
                 let mut guard = state.borrow_mut();
                 guard.retention_days = new_days;

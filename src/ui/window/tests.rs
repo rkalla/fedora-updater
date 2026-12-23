@@ -19,9 +19,10 @@ fn object_block<'a>(xml: &'a str, id: &str) -> &'a str {
             }
             i = tag_end;
         } else if rest.starts_with("<object")
-            && rest.as_bytes().get("<object".len()).is_some_and(|b| {
-                matches!(b, b' ' | b'\n' | b'\r' | b'\t' | b'>' | b'/')
-            })
+            && rest
+                .as_bytes()
+                .get("<object".len())
+                .is_some_and(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t' | b'>' | b'/'))
         {
             let close_rel = rest.find('>').expect("unclosed <object tag");
             let tag_end = tag_start + close_rel + 1;
@@ -75,14 +76,10 @@ fn window_template_has_adwaita_pages() {
         !xml.contains("id=\"upgrade_notice\""),
         "persistent top toolbar upgrade_notice must be removed in Observatory"
     );
-    assert!(
-        object_block(xml, "ready_toolbar")
-            .contains("<property name=\"bottom-bar-style\">1</property>")
-    );
-    assert!(
-        object_block(xml, "done_toolbar")
-            .contains("<property name=\"bottom-bar-style\">1</property>")
-    );
+    assert!(object_block(xml, "ready_toolbar")
+        .contains("<property name=\"bottom-bar-style\">1</property>"));
+    assert!(object_block(xml, "done_toolbar")
+        .contains("<property name=\"bottom-bar-style\">1</property>"));
 
     assert!(
         object_block(xml, "stack").contains("vhomogeneous"),
@@ -171,11 +168,7 @@ fn window_template_has_adwaita_pages() {
     let insp_block = object_block(xml, "inspector_split");
     assert!(insp_block.contains("AdwOverlaySplitView"));
     assert!(insp_block.contains("max-sidebar-width"));
-    for clamp_id in [
-        "check_list_clamp",
-        "ready_list_clamp",
-        "done_list_clamp",
-    ] {
+    for clamp_id in ["check_list_clamp", "ready_list_clamp", "done_list_clamp"] {
         assert!(object_block(xml, clamp_id).contains("AdwClampScrollable"));
     }
     assert!(object_block(xml, "ready_search").contains("GtkSearchEntry"));
@@ -282,7 +275,10 @@ fn verify_rows_widgets() {
     done_pkg.size_bytes = Some(2 * 1024 * 1024);
     done_pkg.status = PackageStatus::Completed;
     let done_unmarked = rows::finished_row(&done_pkg, false);
-    assert!(!done_unmarked.subtitle().unwrap_or_default().contains("· System"));
+    assert!(!done_unmarked
+        .subtitle()
+        .unwrap_or_default()
+        .contains("· System"));
     let mut done_labels = Vec::new();
     collect_descendants::<gtk::Label>(&done_unmarked, &mut done_labels);
     assert!(!done_labels.iter().any(|l| l.label().as_str() == "done"));
@@ -308,7 +304,11 @@ fn verify_rows_widgets() {
     let exp_store = std::cell::RefCell::new(Vec::new());
     rows::refill_expander(&exp, &exp_store, vec![rows::finished_row(&done_pkg, true)]);
     assert_eq!(exp_store.borrow().len(), 1);
-    rows::append_expander(&exp, &exp_store, vec![rows::finished_row(&failed_pkg, true)]);
+    rows::append_expander(
+        &exp,
+        &exp_store,
+        vec![rows::finished_row(&failed_pkg, true)],
+    );
     assert_eq!(exp_store.borrow().len(), 2);
     rows::refill_expander(&exp, &exp_store, std::iter::empty());
     assert!(exp_store.borrow().is_empty());
@@ -345,9 +345,17 @@ fn verify_dialogs_widgets() {
         libadwaita::ResponseAppearance::Suggested
     );
     stale_dlg.emit_by_name::<()>("response", &[&"no"]);
-    assert_eq!(confirmed.get(), 0, "cancel must not trigger confirm callback");
+    assert_eq!(
+        confirmed.get(),
+        0,
+        "cancel must not trigger confirm callback"
+    );
     stale_dlg.emit_by_name::<()>("response", &[&"yes"]);
-    assert_eq!(confirmed.get(), 1, "confirm response must invoke callback once");
+    assert_eq!(
+        confirmed.get(),
+        1,
+        "confirm response must invoke callback once"
+    );
 
     // 2) Stop update AlertDialog properties & destructive appearance.
     let stop = stop_update_dialog();
@@ -479,7 +487,10 @@ fn verify_all_phases_narrow_and_recovery() {
     super::render(&fresh_with_upgrade, &console, &widgets);
     assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("idle"));
     assert_eq!(widgets.idle_page.title().as_str(), "Check for Updates");
-    assert_eq!(widgets.idle_btn.label().as_deref(), Some("Check for Updates"));
+    assert_eq!(
+        widgets.idle_btn.label().as_deref(),
+        Some("Check for Updates")
+    );
     assert!(widgets.idle_btn.has_css_class("suggested-action"));
     assert!(widgets.idle_btn.has_css_class("pill"));
     assert!(!widgets.idle_log.get_visible());
@@ -570,12 +581,12 @@ fn verify_all_phases_narrow_and_recovery() {
     };
     super::render(&auth_apply, &console, &widgets);
     assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("auth"));
-    assert_eq!(widgets.auth_page.title().as_str(), "Authentication Required");
-    assert_eq!(widgets.window_title.title().as_str(), "Fedora Updater");
     assert_eq!(
-        widgets.window_title.subtitle().as_str(),
-        "Applying updates"
+        widgets.auth_page.title().as_str(),
+        "Authentication Required"
     );
+    assert_eq!(widgets.window_title.title().as_str(), "Fedora Updater");
+    assert_eq!(widgets.window_title.subtitle().as_str(), "Applying updates");
     assert!(widgets.auth_cancel.get_visible());
     assert_eq!(widgets.auth_cancel.label().as_deref(), Some("Cancel"));
 
@@ -601,7 +612,10 @@ fn verify_all_phases_narrow_and_recovery() {
         ..Default::default()
     };
     super::render(&checking_empty, &console, &widgets);
-    assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("checking"));
+    assert_eq!(
+        widgets.stack.visible_child_name().as_deref(),
+        Some("checking")
+    );
     assert!((widgets.check_progress.fraction() - 0.05).abs() < 1e-6);
     assert_eq!(widgets.check_progress_pct.label().as_str(), "5%");
     assert!(!widgets.check_list_scroll.get_visible());
@@ -647,7 +661,10 @@ fn verify_all_phases_narrow_and_recovery() {
     assert!(widgets.ready_update.get_sensitive());
     assert_eq!(widgets.ready_queue.total_count(), 2);
     assert_eq!(widgets.window_title.title().as_str(), "2 Updates Available");
-    assert!(widgets.window_title.subtitle().contains("1 system · 1 apps"));
+    assert!(widgets
+        .window_title
+        .subtitle()
+        .contains("1 system · 1 apps"));
 
     // Pre-install Stop returns via reducer to Ready with exact Stop banner (NOT "1 source could not be checked").
     let mut stop_download_state = AppState {
@@ -717,7 +734,10 @@ fn verify_all_phases_narrow_and_recovery() {
         ..Default::default()
     };
     super::render(&running_dl, &console, &widgets);
-    assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("running"));
+    assert_eq!(
+        widgets.stack.visible_child_name().as_deref(),
+        Some("running")
+    );
     assert!(widgets.run_stop.get_visible());
     assert_eq!(widgets.run_stop.label().as_deref(), Some("Stop"));
     assert!(!widgets.run_stop.has_css_class("destructive-action"));
@@ -730,12 +750,12 @@ fn verify_all_phases_narrow_and_recovery() {
         widgets.now_playing_status_stack.transition_type(),
         gtk::StackTransitionType::Crossfade
     );
+    assert_eq!(widgets.now_playing_status_stack.transition_duration(), 150);
     assert_eq!(
-        widgets.now_playing_status_stack.transition_duration(),
-        150
-    );
-    assert_eq!(
-        widgets.now_playing_status_stack.visible_child_name().as_deref(),
+        widgets
+            .now_playing_status_stack
+            .visible_child_name()
+            .as_deref(),
         Some("status")
     );
     assert!(widgets.now_playing_size.get_visible());
@@ -845,7 +865,10 @@ fn verify_all_phases_narrow_and_recovery() {
     assert!(widgets.stage_install.has_css_class("done"));
     assert!(widgets.stage_verify.has_css_class("active"));
     assert_eq!(
-        widgets.now_playing_status_stack.visible_child_name().as_deref(),
+        widgets
+            .now_playing_status_stack
+            .visible_child_name()
+            .as_deref(),
         Some("spinner")
     );
     assert_eq!(
@@ -870,7 +893,10 @@ fn verify_all_phases_narrow_and_recovery() {
         false,
     );
     assert_eq!(
-        widgets.now_playing_status_stack.visible_child_name().as_deref(),
+        widgets
+            .now_playing_status_stack
+            .visible_child_name()
+            .as_deref(),
         Some("spinner")
     );
     assert!(!widgets.run_stall.is_revealed());
@@ -897,7 +923,10 @@ fn verify_all_phases_narrow_and_recovery() {
     assert!(widgets.sidebar.telemetry_eta_text().is_none());
     assert_eq!(widgets.sidebar.telemetry_elapsed_text(), "1m 10s");
     assert_eq!(
-        widgets.now_playing_status_stack.visible_child_name().as_deref(),
+        widgets
+            .now_playing_status_stack
+            .visible_child_name()
+            .as_deref(),
         Some("status")
     );
 
@@ -914,7 +943,10 @@ fn verify_all_phases_narrow_and_recovery() {
         false,
     );
     assert_eq!(
-        widgets.now_playing_status_stack.visible_child_name().as_deref(),
+        widgets
+            .now_playing_status_stack
+            .visible_child_name()
+            .as_deref(),
         Some("spinner")
     );
 
@@ -1054,9 +1086,7 @@ fn verify_all_phases_narrow_and_recovery() {
             duration: "24s".into(),
             needs_reboot: true,
             failed: 0,
-            failure_reasons: vec![
-                "System: Scriptlet error (triggerin, exit 1) for systemd".into()
-            ],
+            failure_reasons: vec!["System: Scriptlet error (triggerin, exit 1) for systemd".into()],
         },
         ..Default::default()
     };
@@ -1096,7 +1126,10 @@ fn verify_all_phases_narrow_and_recovery() {
             ..Default::default()
         };
         super::render(&failed_state, &console, &widgets);
-        assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("failed"));
+        assert_eq!(
+            widgets.stack.visible_child_name().as_deref(),
+            Some("failed")
+        );
         assert_eq!(widgets.fail_page.title().as_str(), "Failure title");
         assert_eq!(
             widgets.fail_page.description().as_deref(),
@@ -1260,12 +1293,21 @@ fn verify_handle_worker_full_replay() {
     };
 
     // Normal check + apply replay through handle_worker_with with zero RefCell panics.
-    super::dispatch(&state, &console, &widgets, Event::StartCheck { then_apply: false }, false)
-        .expect("StartCheck");
+    super::dispatch(
+        &state,
+        &console,
+        &widgets,
+        Event::StartCheck { then_apply: false },
+        false,
+    )
+    .expect("StartCheck");
     assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("auth"));
 
     feed(WorkerMsg::SessionStarted);
-    assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("checking"));
+    assert_eq!(
+        widgets.stack.visible_child_name().as_deref(),
+        Some("checking")
+    );
 
     widgets.console_toggle.emit_clicked();
     feed(WorkerMsg::ConsoleDraw {
@@ -1280,7 +1322,10 @@ fn verify_handle_worker_full_replay() {
         tag: "dnf".into(),
         text: "Repositories loaded.".into(),
     });
-    assert!(console.borrow().full_text().contains("Repositories loaded."));
+    assert!(console
+        .borrow()
+        .full_text()
+        .contains("Repositories loaded."));
 
     feed(WorkerMsg::Event(Event::BackendCheckDone {
         source: UpdateSource::Dnf,
@@ -1321,7 +1366,10 @@ fn verify_handle_worker_full_replay() {
     super::dispatch(&state, &console, &widgets, Event::StartApply, false).expect("StartApply");
     assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("auth"));
     feed(WorkerMsg::SessionStarted);
-    assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("running"));
+    assert_eq!(
+        widgets.stack.visible_child_name().as_deref(),
+        Some("running")
+    );
 
     feed(WorkerMsg::Event(Event::ApplyProgress {
         source: UpdateSource::Dnf,
@@ -1347,7 +1395,9 @@ fn verify_handle_worker_full_replay() {
         needs_reboot: false,
         error: None,
     }));
-    feed(WorkerMsg::Event(Event::ApplyComplete { needs_reboot: true }));
+    feed(WorkerMsg::Event(Event::ApplyComplete {
+        needs_reboot: true,
+    }));
     assert_eq!(reboot_preflight_calls.get(), 1);
     assert!(widgets.notification_sent.get());
     assert_eq!(widgets.stack.visible_child_name().as_deref(), Some("done"));
@@ -1541,7 +1591,9 @@ fn verify_handle_worker_full_replay() {
         .contains("restart automatically"));
 
     // Cancelling auto-reboot drops back to manual Restart Now (still disabled while blocked).
-    assert!(super::cancel_pending_auto_reboot(&state, &console, &widgets));
+    assert!(super::cancel_pending_auto_reboot(
+        &state, &console, &widgets
+    ));
     assert!(!widgets.done_reboot_cancel_btn.get_visible());
     assert!(widgets.done_reboot_btn.get_visible());
     assert!(!widgets.done_reboot_btn.is_sensitive());
@@ -1574,14 +1626,19 @@ fn verify_handle_worker_full_replay() {
     // Stale refresh replay (then_apply: true) invokes auto-apply callback cleanly on CheckComplete
     // without emitting a premature Ready notification.
     super::withdraw_completion_notification(&widgets);
-    super::dispatch(&state, &console, &widgets, Event::ResetToIdle, false)
-        .expect("ResetToIdle");
+    super::dispatch(&state, &console, &widgets, Event::ResetToIdle, false).expect("ResetToIdle");
     assert_eq!(
         *widgets.reboot_monitor.borrow(),
         super::RebootMonitorState::default()
     );
-    super::dispatch(&state, &console, &widgets, Event::StartCheck { then_apply: true }, false)
-        .expect("StartCheck then_apply");
+    super::dispatch(
+        &state,
+        &console,
+        &widgets,
+        Event::StartCheck { then_apply: true },
+        false,
+    )
+    .expect("StartCheck then_apply");
     feed(WorkerMsg::SessionStarted);
     feed(WorkerMsg::Event(Event::CheckComplete {
         packages: vec![dnf_pkg],
@@ -1598,7 +1655,9 @@ fn verify_handle_worker_full_replay() {
 fn verify_observatory_shell_theme_and_charts() {
     use super::super::sidebar::SourceFilter;
     use fedora_updater::console::ConsoleBuffer;
-    use fedora_updater::model::{AuthPurpose, IdleScreen, Package, RetryAction, RunPass, UpdateSource};
+    use fedora_updater::model::{
+        AuthPurpose, IdleScreen, Package, RetryAction, RunPass, UpdateSource,
+    };
     use fedora_updater::state::{AppState, Phase, RunningState};
     use gtk::prelude::*;
     use std::cell::Cell;
@@ -1615,7 +1674,11 @@ fn verify_observatory_shell_theme_and_charts() {
         });
     }
     provider.load_from_string(include_str!("../../style.css"));
-    assert_eq!(parse_errors.get(), 0, "style.css must parse cleanly in GTK4");
+    assert_eq!(
+        parse_errors.get(),
+        0,
+        "style.css must parse cleanly in GTK4"
+    );
 
     // 2) StyleManager notify::dark toggles `.is-dark` on ApplicationWindow.
     let widgets = super::Widgets::for_test();
@@ -1855,8 +1918,7 @@ fn verify_queue_inspector_and_activity_log() {
     thunderbird.size_bytes = Some(94 * 1024 * 1024);
     thunderbird.summary = Some("Manage emails, news feeds, and calendars".into());
     thunderbird.detail =
-        "128.2.0 · flathub · user · installs org.freedesktop.Platform.GL.nvidia-570-133-07"
-            .into();
+        "128.2.0 · flathub · user · installs org.freedesktop.Platform.GL.nvidia-570-133-07".into();
 
     let mut uefi = Package::new_dnf("UEFI dbx", "", "20241101", "LVFS");
     uefi.id = "fwupd:uefi-dbx".into();
@@ -1886,10 +1948,7 @@ fn verify_queue_inspector_and_activity_log() {
     let fp_row = QueueList::build_row_for_test(&thunderbird, QueueRowMode::Review, false, None);
     assert_eq!(fp_row.source_badge().label().as_str(), "FP");
     assert!(fp_row.ext_tag().get_visible());
-    assert_eq!(
-        fp_row.ext_tag().label().as_str(),
-        "+ GL.nvidia-570-133-07"
-    );
+    assert_eq!(fp_row.ext_tag().label().as_str(), "+ GL.nvidia-570-133-07");
     assert!(!fp_row.subtitle_label().label().contains("installs"));
     assert!(!fp_row.subtitle_label().label().contains("Apps"));
 
@@ -1958,9 +2017,17 @@ fn verify_queue_inspector_and_activity_log() {
     // Sync again in-place with updated size -> identical PackageObject GObject pointer!
     let mut kernel_updated = kernel.clone();
     kernel_updated.size_bytes = Some(102 * 1024 * 1024);
-    widgets
-        .ready_queue
-        .sync(&[kernel_updated, mesa_32, mesa_64, thunderbird.clone(), uefi.clone()], None, None);
+    widgets.ready_queue.sync(
+        &[
+            kernel_updated,
+            mesa_32,
+            mesa_64,
+            thunderbird.clone(),
+            uefi.clone(),
+        ],
+        None,
+        None,
+    );
     let kernel_ptr_after = widgets
         .ready_queue
         .find_object(&kernel.id)
@@ -2078,7 +2145,10 @@ fn verify_queue_inspector_and_activity_log() {
     };
     super::render(&state.borrow(), &console.borrow(), &widgets);
     assert!(widgets.inspector_split.shows_sidebar());
-    assert_eq!(widgets.run_queue.selected_id().as_deref(), Some(thunderbird.id.as_str()));
+    assert_eq!(
+        widgets.run_queue.selected_id().as_deref(),
+        Some(thunderbird.id.as_str())
+    );
     widgets.inspector.close_btn().emit_clicked();
     assert!(!widgets.inspector_split.shows_sidebar());
     assert!(widgets.run_queue.selected_id().is_none());
@@ -2087,7 +2157,13 @@ fn verify_queue_inspector_and_activity_log() {
     super::record_console_output(&console, &widgets, "dnf", "Repositories loaded.", false);
     super::record_console_output(&console, &widgets, "dnf", "[1/2] kernel 25%", true);
     super::record_console_output(&console, &widgets, "dnf", "[1/2] kernel 100%", false);
-    super::record_console_output(&console, &widgets, "flatpak-user", "Thunderbird GL.nvidia", false);
+    super::record_console_output(
+        &console,
+        &widgets,
+        "flatpak-user",
+        "Thunderbird GL.nvidia",
+        false,
+    );
     super::record_console_output(&console, &widgets, "fwupd", "UEFI dbx ok", false);
 
     widgets
@@ -2118,14 +2194,21 @@ fn verify_queue_inspector_and_activity_log() {
         .activity_log
         .source_toggles()
         .set_active_name(Some("flatpak"));
-    assert_eq!(widgets.activity_log.active_filter(), LogSourceFilter::Flatpak);
+    assert_eq!(
+        widgets.activity_log.active_filter(),
+        LogSourceFilter::Flatpak
+    );
     assert_eq!(
         widgets.activity_log.current_text(),
         "[flatpak-user] Thunderbird GL.nvidia"
     );
     widgets.activity_log.search_entry().set_text("no-match");
     assert_eq!(
-        widgets.activity_log.content_stack().visible_child_name().as_deref(),
+        widgets
+            .activity_log
+            .content_stack()
+            .visible_child_name()
+            .as_deref(),
         Some("empty")
     );
     assert!(!widgets.activity_log.copy_btn().get_sensitive());
@@ -2449,13 +2532,11 @@ fn verify_phase2_native_controls_and_history() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use fedora_updater::backend::dnf_dbus::{
-        HistoryEntry, HistoryPackageChange, HistorySource,
-    };
+    use fedora_updater::backend::dnf_dbus::{HistoryEntry, HistoryPackageChange, HistorySource};
     use fedora_updater::console::ConsoleBuffer;
     use fedora_updater::model::{
-        AdvisoryKind, ApplyMode, DetailView, Package, PackageAdvisory, PackageStatus,
-        StageCount, UpdateSource,
+        AdvisoryKind, ApplyMode, DetailView, Package, PackageAdvisory, PackageStatus, StageCount,
+        UpdateSource,
     };
     use fedora_updater::orchestrator::WorkerMsg;
     use fedora_updater::presenter::format_size_delta;
@@ -2591,8 +2672,9 @@ fn verify_phase2_native_controls_and_history() {
         assert_eq!(target.as_deref(), Some(*expected_target));
     }
 
-    let apply_mode_action = gtk::gio::prelude::ActionMapExt::lookup_action(&widgets.window, "apply-mode")
-        .expect("win.apply-mode action should be registered");
+    let apply_mode_action =
+        gtk::gio::prelude::ActionMapExt::lookup_action(&widgets.window, "apply-mode")
+            .expect("win.apply-mode action should be registered");
     assert!(apply_mode_action.is_enabled());
     assert_eq!(
         apply_mode_action
@@ -2603,7 +2685,11 @@ fn verify_phase2_native_controls_and_history() {
     );
 
     for (mode_str, expected_mode, expected_prefix) in [
-        ("offline", ApplyMode::OfflineOnReboot, "Prepare Offline Update"),
+        (
+            "offline",
+            ApplyMode::OfflineOnReboot,
+            "Prepare Offline Update",
+        ),
         ("download-only", ApplyMode::DownloadOnly, "Download Only"),
         ("live-reboot", ApplyMode::LiveAndReboot, "Update & Restart"),
         ("live", ApplyMode::Live, "Update All"),
@@ -2727,9 +2813,7 @@ fn verify_phase2_native_controls_and_history() {
             stage: None,
             needs_reboot: true,
             failed_sources: vec![UpdateSource::Dnf],
-            failure_reasons: vec![
-                "System: Scriptlet error (triggerin, exit 1) for systemd".into()
-            ],
+            failure_reasons: vec!["System: Scriptlet error (triggerin, exit 1) for systemd".into()],
         }),
         apply_mode: ApplyMode::LiveAndReboot,
         ..Default::default()
@@ -2742,9 +2826,7 @@ fn verify_phase2_native_controls_and_history() {
         &state,
         &console,
         &widgets,
-        WorkerMsg::Event(Event::ApplyComplete {
-            needs_reboot: true,
-        }),
+        WorkerMsg::Event(Event::ApplyComplete { needs_reboot: true }),
         || {},
         || {},
         move || pre_flag.set(true),
@@ -2797,13 +2879,22 @@ fn verify_phase2_native_controls_and_history() {
     assert!(widgets.history_view.refresh_btn().get_sensitive());
 
     widgets.history_view.select_source_for_test("dnf");
-    assert_eq!(widgets.history_view.active_filter(), HistorySourceFilter::System);
+    assert_eq!(
+        widgets.history_view.active_filter(),
+        HistorySourceFilter::System
+    );
     assert_eq!(widgets.history_view.counts(), (1, 2));
     widgets.history_view.select_source_for_test("fwupd");
-    assert_eq!(widgets.history_view.active_filter(), HistorySourceFilter::Firmware);
+    assert_eq!(
+        widgets.history_view.active_filter(),
+        HistorySourceFilter::Firmware
+    );
     assert_eq!(widgets.history_view.counts(), (1, 2));
     widgets.history_view.select_source_for_test("all");
-    assert_eq!(widgets.history_view.active_filter(), HistorySourceFilter::All);
+    assert_eq!(
+        widgets.history_view.active_filter(),
+        HistorySourceFilter::All
+    );
     assert_eq!(widgets.history_view.counts(), (2, 2));
 
     widgets.history_view.set_search_for_test("no-such-package");
@@ -2835,7 +2926,9 @@ fn verify_preferences_dialog_and_dynamic_sidebar() {
 
     let widgets = super::Widgets::for_test();
     let state = Rc::new(RefCell::new(AppState::default()));
-    let console = Rc::new(RefCell::new(fedora_updater::console::ConsoleBuffer::new(100)));
+    let console = Rc::new(RefCell::new(fedora_updater::console::ConsoleBuffer::new(
+        100,
+    )));
     super::wire_observatory_views(&widgets, &state, &console);
 
     // 1) Default host sidebar shows System, Apps, Firmware and hides unused categories.
@@ -3319,16 +3412,16 @@ fn collect_widget_labels(root: &gtk::Widget, out: &mut Vec<String>) {
 }
 
 fn verify_cleanup_and_custom_hooks_ui() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use fedora_updater::backend::cleanup::{CleanupItem, CleanupPlan, CleanupSource};
     use fedora_updater::backend::hooks::CustomHook;
     use fedora_updater::console::ConsoleBuffer;
     use fedora_updater::orchestrator::default_source_availability;
     use gtk::prelude::*;
     use libadwaita::prelude::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     // 1) Cleanup banner shows on Idle::Current and Done when reclaimable items exist.
     let widgets = super::Widgets::for_test();
@@ -3353,7 +3446,10 @@ fn verify_cleanup_and_custom_hooks_ui() {
     assert!(widgets.done_cleanup.root().get_visible());
 
     // 2) Confirmation dialog lists exact items and sizes without auto-deleting.
-    let plan = idle_cfg.sample_cleanup.clone().expect("sample cleanup plan");
+    let plan = idle_cfg
+        .sample_cleanup
+        .clone()
+        .expect("sample cleanup plan");
     let confirmed = Arc::new(AtomicBool::new(false));
     let confirmed_cb = confirmed.clone();
     let dlg = super::super::dialogs::build_cleanup_confirm_dialog(&plan, move || {
@@ -3369,7 +3465,9 @@ fn verify_cleanup_and_custom_hooks_ui() {
     assert!(joined.contains("gdbm"));
 
     // 3) Custom Hooks preferences escape Pango characters (&, <), toggle, edit, and delete cleanly.
-    assert!(super::super::prefs::UiPrefs::default().custom_hooks.is_empty());
+    assert!(super::super::prefs::UiPrefs::default()
+        .custom_hooks
+        .is_empty());
     let prefs = super::super::prefs::UiPrefs {
         custom_hooks: vec![CustomHook {
             name: "Rust & Tools <dev>".into(),
@@ -3391,9 +3489,15 @@ fn verify_cleanup_and_custom_hooks_ui() {
         },
     );
     assert_eq!(pref_handle.switches.len(), 9);
-    assert_eq!(pref_handle.custom_hooks_group.title().as_str(), "Custom Hooks");
+    assert_eq!(
+        pref_handle.custom_hooks_group.title().as_str(),
+        "Custom Hooks"
+    );
     let mut add_btn_labels = Vec::new();
-    collect_widget_labels(pref_handle.add_hook_button.upcast_ref(), &mut add_btn_labels);
+    collect_widget_labels(
+        pref_handle.add_hook_button.upcast_ref(),
+        &mut add_btn_labels,
+    );
     assert!(add_btn_labels.iter().any(|l| l == "Add Hook"));
     assert_eq!(pref_handle.hook_switches.borrow().len(), 1);
     assert!(pref_handle.hook_switches.borrow()[0].is_active());
@@ -3420,10 +3524,7 @@ fn verify_cleanup_and_custom_hooks_ui() {
     combo.set_selected(1);
     assert_eq!(editor.name_entry.text().as_str(), "uv tools");
     assert_eq!(editor.check_entry.text().as_str(), "");
-    assert_eq!(
-        editor.apply_entry.text().as_str(),
-        "uv tool upgrade --all"
-    );
+    assert_eq!(editor.apply_entry.text().as_str(), "uv tool upgrade --all");
     assert!(editor.save_btn.is_sensitive());
 
     combo.set_selected(2);
@@ -3444,7 +3545,8 @@ fn verify_cleanup_and_custom_hooks_ui() {
     assert_eq!(templated.apply_command, "uv tool upgrade --all");
     assert!(templated.enabled);
 
-    let edit_existing = super::super::preferences::build_hook_editor_dialog(Some(&templated), |_| {});
+    let edit_existing =
+        super::super::preferences::build_hook_editor_dialog(Some(&templated), |_| {});
     assert!(edit_existing.template_row.is_none());
 
     let saved2: Rc<RefCell<Option<CustomHook>>> = Rc::new(RefCell::new(None));
@@ -3484,11 +3586,10 @@ fn verify_cleanup_and_custom_hooks_ui() {
     // 4) Run Log Preferences: file transparency, toggle, smart retention trim prompt,
     //    Cancel / Keep for Now / inline Trim Now / Clear confirmation.
     {
-        use fedora_updater::run_log::{
-            self, RunKind, RunLogEntry, SourceRunStatus, SourceRunSummary,
-            RUN_LOG_SCHEMA_VERSION,
-        };
         use super::super::preferences::{build_preferences_dialog_with_log, RunLogPrefsUpdate};
+        use fedora_updater::run_log::{
+            self, RunKind, RunLogEntry, SourceRunStatus, SourceRunSummary, RUN_LOG_SCHEMA_VERSION,
+        };
 
         let tmp = tempfile::tempdir().expect("tempdir for run log UI test");
         let log_path = tmp.path().join("runs.jsonl");
@@ -3517,10 +3618,22 @@ fn verify_cleanup_and_custom_hooks_ui() {
             needs_reboot: false,
         };
         // 305-day-old entry (275 extra days beyond a 30-day limit) + 5-day-old entry.
-        run_log::append_and_maintain(&log_path, &make_entry(now - 305 * day), 365, None, now - 305 * day)
-            .unwrap();
-        run_log::append_and_maintain(&log_path, &make_entry(now - 5 * day), 365, None, now - 5 * day)
-            .unwrap();
+        run_log::append_and_maintain(
+            &log_path,
+            &make_entry(now - 305 * day),
+            365,
+            None,
+            now - 305 * day,
+        )
+        .unwrap();
+        run_log::append_and_maintain(
+            &log_path,
+            &make_entry(now - 5 * day),
+            365,
+            None,
+            now - 5 * day,
+        )
+        .unwrap();
 
         let log_prefs = super::super::prefs::UiPrefs {
             log_retention_days: 365,
@@ -3545,8 +3658,14 @@ fn verify_cleanup_and_custom_hooks_ui() {
             .subtitle()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        assert!(initial_sub.contains("runs.jsonl"), "subtitle must show path: {initial_sub}");
-        assert!(initial_sub.contains("2 runs"), "subtitle must show count: {initial_sub}");
+        assert!(
+            initial_sub.contains("runs.jsonl"),
+            "subtitle must show path: {initial_sub}"
+        );
+        assert!(
+            initial_sub.contains("2 runs"),
+            "subtitle must show count: {initial_sub}"
+        );
         assert!(!handle.run_log_trim_button.get_visible());
         assert!(handle.run_log_clear_button.is_sensitive());
 
@@ -3559,7 +3678,10 @@ fn verify_cleanup_and_custom_hooks_ui() {
             .subtitle()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        assert!(paused_sub.contains("Paused"), "disabled log should note Paused: {paused_sub}");
+        assert!(
+            paused_sub.contains("Paused"),
+            "disabled log should note Paused: {paused_sub}"
+        );
         handle.run_log_switch.set_active(true);
         assert!(handle.run_log_retention_row.is_sensitive());
 
@@ -3572,8 +3694,14 @@ fn verify_cleanup_and_custom_hooks_ui() {
             .clone()
             .expect("lowering retention with older entries must show trim dialog");
         let body = trim_dlg.body().to_string();
-        assert!(body.contains("runs.jsonl"), "trim dialog must name file: {body}");
-        assert!(body.contains("275 extra days"), "trim dialog must report 275 extra days: {body}");
+        assert!(
+            body.contains("runs.jsonl"),
+            "trim dialog must name file: {body}"
+        );
+        assert!(
+            body.contains("275 extra days"),
+            "trim dialog must report 275 extra days: {body}"
+        );
 
         // Cancel reverts dropdown back to 1 year (index 3) and leaves file intact.
         trim_dlg.emit_by_name::<()>("response", &[&"cancel"]);
@@ -3628,9 +3756,7 @@ fn verify_fail_closed_dispatch_and_operation_guards() {
 
     let widgets = super::Widgets::for_test();
     let console = Rc::new(RefCell::new(ConsoleBuffer::new(100)));
-    console
-        .borrow_mut()
-        .push_committed_tagged("dnf", "keep me");
+    console.borrow_mut().push_committed_tagged("dnf", "keep me");
     let sentinel_time = Instant::now();
     let sentinel_cursor = Some((PathBuf::from("/tmp/sentinel"), 42u64));
     widgets.last_output.set(Some(sentinel_time));
@@ -3821,7 +3947,9 @@ fn verify_apply_mode_menu_gating_for_cli_dnf() {
     }
 
     let widgets = super::Widgets::for_test();
-    let console = Rc::new(RefCell::new(fedora_updater::console::ConsoleBuffer::new(32)));
+    let console = Rc::new(RefCell::new(fedora_updater::console::ConsoleBuffer::new(
+        32,
+    )));
     let openssl = Package::new_dnf("openssl", "x86_64", "3.2.2-3.fc44", "updates");
     let vim = Package::new_dnf("vim-enhanced", "x86_64", "9.1.0-1.fc44", "updates");
     let state = Rc::new(RefCell::new(AppState {

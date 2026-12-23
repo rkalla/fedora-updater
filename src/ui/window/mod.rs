@@ -110,9 +110,7 @@ fn apply_source_preference_change(
     pref_key: &str,
     enabled: bool,
 ) {
-    w.prefs
-        .borrow_mut()
-        .set_source_enabled(pref_key, enabled);
+    w.prefs.borrow_mut().set_source_enabled(pref_key, enabled);
     if let Some(source) = w.prefs_save_source.borrow_mut().take() {
         source.remove();
     }
@@ -143,14 +141,12 @@ fn apply_custom_hooks_preference_change(
     sync_sidebar_categories(w, &state.borrow());
 }
 
-fn apply_run_log_preference_change(
-    w: &Rc<Widgets>,
-    update: preferences::RunLogPrefsUpdate,
-) {
+fn apply_run_log_preference_change(w: &Rc<Widgets>, update: preferences::RunLogPrefsUpdate) {
     {
         let mut prefs = w.prefs.borrow_mut();
         prefs.run_log_enabled = update.enabled;
-        prefs.log_retention_days = fedora_updater::run_log::normalize_retention_days(update.retention_days);
+        prefs.log_retention_days =
+            fedora_updater::run_log::normalize_retention_days(update.retention_days);
         prefs.log_preserve_before_ts = update.preserve_before_ts;
     }
     if let Some(source) = w.prefs_save_source.borrow_mut().take() {
@@ -176,8 +172,7 @@ fn toggle_sidebar(w: &Rc<Widgets>) {
 
 fn apply_preview_config(cfg: &preview::PreviewConfig, w: &Widgets) {
     w.ostree_booted.set(cfg.ostree_booted);
-    *w.source_availability.borrow_mut() =
-        default_source_availability_for_host(cfg.ostree_booted);
+    *w.source_availability.borrow_mut() = default_source_availability_for_host(cfg.ostree_booted);
     w.sidebar.set_ostree_mode(cfg.ostree_booted);
     w.activity_log.set_ostree_mode(cfg.ostree_booted);
     w.sidebar_open.set(cfg.sidebar_open);
@@ -447,9 +442,11 @@ pub fn build(app: &Application) {
     }
     {
         let window = widgets.window.clone();
-        widgets.done_problem_banner.connect_button_clicked(move |_| {
-            let _ = WidgetExt::activate_action(&window, "win.view-log", None);
-        });
+        widgets
+            .done_problem_banner
+            .connect_button_clicked(move |_| {
+                let _ = WidgetExt::activate_action(&window, "win.view-log", None);
+            });
     }
     {
         let window = widgets.window.clone();
@@ -906,11 +903,13 @@ fn wire_observatory_views(
 
     {
         let w_cb = widgets.clone();
-        widgets.activity_log.wire(console.clone(), move |matched, total| {
-            if w_cb.detail_view.get() == DetailView::ActivityLog {
-                paint_activity_log_chrome(&w_cb, matched, total);
-            }
-        });
+        widgets
+            .activity_log
+            .wire(console.clone(), move |matched, total| {
+                if w_cb.detail_view.get() == DetailView::ActivityLog {
+                    paint_activity_log_chrome(&w_cb, matched, total);
+                }
+            });
     }
     {
         let w_refresh = widgets.clone();
@@ -998,7 +997,11 @@ fn wire_console(widgets: &Rc<Widgets>, console: &Rc<RefCell<ConsoleBuffer>>) {
     // so scrollable lists and scrollbars stop cleanly above the console bar.
     widgets
         .console_sheet
-        .bind_property("bottom-bar-height", &widgets.detail_view_stack, "margin-bottom")
+        .bind_property(
+            "bottom-bar-height",
+            &widgets.detail_view_stack,
+            "margin-bottom",
+        )
         .sync_create()
         .build();
 

@@ -584,9 +584,7 @@ impl Package {
         let summary = summary
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let url = url
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let url = url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let version = "update available".to_string();
         let id = format!("gnome-ext:{uuid}");
         let detail = match &old_version {
@@ -743,9 +741,9 @@ impl Package {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         let summary = match (short_id.is_empty(), created_clean) {
-            (false, Some(created_at)) => {
-                Some(format!("Rootless container {short_id} · Created {created_at}"))
-            }
+            (false, Some(created_at)) => Some(format!(
+                "Rootless container {short_id} · Created {created_at}"
+            )),
             (false, None) => Some(format!("Rootless container {short_id}")),
             (true, Some(created_at)) => Some(format!("Rootless container · Created {created_at}")),
             (true, None) => None,
@@ -814,9 +812,7 @@ impl Package {
             summary: summary
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            url: url
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            url: url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             install_size_delta: None,
             advisories: Vec::new(),
             preflight_warning: None,
@@ -1343,7 +1339,11 @@ mod tests {
     #[test]
     fn unnamed_completed_hint_finishes_first_open_row_for_source() {
         let dnf = Package::new_dnf("firefox", "x86_64", "1", "updates");
-        let mut pkgs = vec![dnf, firmware_pkg("System Firmware"), firmware_pkg("UEFI CA")];
+        let mut pkgs = vec![
+            dnf,
+            firmware_pkg("System Firmware"),
+            firmware_pkg("UEFI CA"),
+        ];
         pkgs[1].status = PackageStatus::Failed;
 
         let idx = apply_progress_hint(
@@ -1545,15 +1545,7 @@ mod tests {
         );
 
         for invalid in [
-            "",
-            "   ",
-            "-5 MB",
-            "NaN MB",
-            "inf MB",
-            "12 XB",
-            "MB",
-            "1.2.3 MB",
-            "abc",
+            "", "   ", "-5 MB", "NaN MB", "inf MB", "12 XB", "MB", "1.2.3 MB", "abc",
         ] {
             assert_eq!(
                 parse_size_bytes(invalid),
@@ -1721,7 +1713,10 @@ mod tests {
                 "org.freedesktop.Platform.VAAPI.Intel"
             ]
         );
-        assert_eq!(pkg.clean_detail_without_installs(), "128.2.0 · flathub · user");
+        assert_eq!(
+            pkg.clean_detail_without_installs(),
+            "128.2.0 · flathub · user"
+        );
 
         pkg.advisories.push(PackageAdvisory {
             id: "FEDORA-2026-84a1".into(),
@@ -1731,10 +1726,7 @@ mod tests {
             bugzillas: vec!["RHBZ#12345".into()],
             description: Some("Fixes TLS 1.3 read".into()),
         });
-        assert_eq!(
-            pkg.primary_security_tag().as_deref(),
-            Some("CVE-2026-2401")
-        );
+        assert_eq!(pkg.primary_security_tag().as_deref(), Some("CVE-2026-2401"));
         assert_eq!(pkg.advisory_summary(), "FEDORA-2026-84a1 CVE-2026-2401");
         assert!(pkg.has_security_advisory());
         assert_eq!(
@@ -1889,7 +1881,10 @@ mod tests {
             SourceCategory::System.sidebar_label_for_host(true),
             "System · Atomic"
         );
-        assert_eq!(SourceCategory::System.dot_css_class_for_host(false), "src-dnf");
+        assert_eq!(
+            SourceCategory::System.dot_css_class_for_host(false),
+            "src-dnf"
+        );
         assert_eq!(
             SourceCategory::System.dot_css_class_for_host(true),
             "src-ostree"
@@ -1900,7 +1895,10 @@ mod tests {
         assert_eq!(UpdateSource::RpmOstree.apply_order(), 0);
 
         for &src in UpdateSource::all_sources() {
-            assert_eq!(src.supports_selective_apply(), src != UpdateSource::RpmOstree);
+            assert_eq!(
+                src.supports_selective_apply(),
+                src != UpdateSource::RpmOstree
+            );
             assert!(!src.pref_title().is_empty());
         }
 
@@ -1950,12 +1948,16 @@ mod tests {
             Some("https://github.com/aunetx/blur-my-shell")
         );
 
-        let ext_minimal = Package::new_gnome_extension("caffeine@patapon.info", "", None, None, None);
+        let ext_minimal =
+            Package::new_gnome_extension("caffeine@patapon.info", "", None, None, None);
         assert_eq!(ext_minimal.id, "gnome-ext:caffeine@patapon.info");
         assert_eq!(ext_minimal.name, "caffeine@patapon.info");
         assert!(ext_minimal.old_version.is_none());
         assert!(ext_minimal.url.is_none());
-        assert_eq!(ext_minimal.detail, "update available · caffeine@patapon.info");
+        assert_eq!(
+            ext_minimal.detail,
+            "update available · caffeine@patapon.info"
+        );
 
         let mut fp_sys = Package::new_dnf("Steam", "", "1", "flathub");
         fp_sys.source = UpdateSource::FlatpakSystem;
@@ -2018,7 +2020,10 @@ mod tests {
             dbox.detail,
             "Container · docker.io/library/archlinux:latest · check & update on apply"
         );
-        assert_eq!(dbox.summary.as_deref(), Some("Rootless container a1b2c3d4e5f6"));
+        assert_eq!(
+            dbox.summary.as_deref(),
+            Some("Rootless container a1b2c3d4e5f6")
+        );
 
         let tbx = Package::new_container(
             UpdateSource::Toolbx,

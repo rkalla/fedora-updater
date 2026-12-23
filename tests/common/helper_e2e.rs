@@ -148,9 +148,7 @@ done
         );
 
         {
-            let _guard = HELPER_FORK_LOCK
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
+            let _guard = HELPER_FORK_LOCK.write().unwrap_or_else(|e| e.into_inner());
             let mut file = OpenOptions::new()
                 .create(true)
                 .truncate(true)
@@ -353,9 +351,7 @@ done
     fn start_direct_retry(&self) -> Result<PrivilegedSession, SessionError> {
         for attempt in 0..10 {
             let res = {
-                let _guard = HELPER_FORK_LOCK
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
+                let _guard = HELPER_FORK_LOCK.read().unwrap_or_else(|e| e.into_inner());
                 PrivilegedSession::start_direct(&self.inner.script_path)
             };
             match res {
@@ -472,7 +468,9 @@ impl OrchestratorRuntime for PipeHelperRuntime {
         args: &[&str],
         on_line: &mut dyn FnMut(String),
     ) -> Result<i32, String> {
-        self.inner.local.run_cancellable_local(program, args, on_line)
+        self.inner
+            .local
+            .run_cancellable_local(program, args, on_line)
     }
 
     fn run_cancellable_local_env(

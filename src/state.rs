@@ -7,9 +7,8 @@ use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use crate::model::{
-    apply_progress_hint, finalize_source, overall_progress, sort_for_apply, ApplyMode,
-    AuthPurpose, IdleScreen, Package, PackageStatus, RetryAction, RunPass, StageCount, Stopwatch,
-    UpdateSource,
+    apply_progress_hint, finalize_source, overall_progress, sort_for_apply, ApplyMode, AuthPurpose,
+    IdleScreen, Package, PackageStatus, RetryAction, RunPass, StageCount, Stopwatch, UpdateSource,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -639,7 +638,10 @@ pub fn reduce(state: &mut AppState, event: Event) -> Result<(), TransitionError>
                     if !running.failed_sources.contains(&source) {
                         running.failed_sources.push(source);
                     }
-                    if let Some(msg) = error.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    if let Some(msg) = error
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                    {
                         if !running.failure_reasons.contains(&msg) {
                             running.failure_reasons.push(msg);
                         }
@@ -1290,7 +1292,11 @@ mod tests {
             partial_apply_sources: BTreeSet::from([UpdateSource::Dnf]),
             ..Default::default()
         };
-        reduce(&mut start_check_state, Event::StartCheck { then_apply: false }).unwrap();
+        reduce(
+            &mut start_check_state,
+            Event::StartCheck { then_apply: false },
+        )
+        .unwrap();
         assert!(start_check_state.partial_apply_sources.is_empty());
 
         let mut check_complete_state = AppState {

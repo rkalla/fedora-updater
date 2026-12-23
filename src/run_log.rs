@@ -203,9 +203,16 @@ pub fn retention_preset_label(days: u32) -> String {
 /// Follows the XDG Base Directory Specification:
 /// `$XDG_STATE_HOME/fedora-updater/runs.jsonl`, falling back to
 /// `$HOME/.local/state/fedora-updater/runs.jsonl`.
-pub fn state_log_path_from(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+pub fn state_log_path_from(
+    xdg_state_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
     if let Some(dir) = xdg_state_home.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir).join(APP_STATE_DIR).join(RUN_LOG_FILE_NAME));
+        return Some(
+            PathBuf::from(dir)
+                .join(APP_STATE_DIR)
+                .join(RUN_LOG_FILE_NAME),
+        );
     }
     if let Some(home_dir) = home.filter(|v| !v.is_empty()) {
         return Some(
@@ -245,7 +252,11 @@ pub fn sanitize_note(raw: &str) -> Option<String> {
         return None;
     }
     let home = std::env::var("HOME").ok();
-    let redacted = match home.as_deref().map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) {
+    let redacted = match home
+        .as_deref()
+        .map(|h| h.trim_end_matches('/'))
+        .filter(|h| !h.is_empty())
+    {
         Some(h) => trimmed.replace(h, "~"),
         None => trimmed.to_string(),
     };
@@ -361,7 +372,11 @@ fn write_lines_atomic(path: &Path, lines: &[String]) -> io::Result<u64> {
     Ok(payload.len() as u64)
 }
 
-fn enforce_caps(entries: &mut Vec<RunLogEntry>, max_entries: usize, max_bytes: u64) -> io::Result<Vec<String>> {
+fn enforce_caps(
+    entries: &mut Vec<RunLogEntry>,
+    max_entries: usize,
+    max_bytes: u64,
+) -> io::Result<Vec<String>> {
     if entries.len() > max_entries {
         let drop_n = entries.len() - max_entries;
         entries.drain(0..drop_n);
@@ -588,7 +603,11 @@ pub fn format_log_status_subtitle(
             "Logging disabled · No runs saved (0 B)".to_string()
         }
     } else {
-        let noun = if stats.entry_count == 1 { "run" } else { "runs" };
+        let noun = if stats.entry_count == 1 {
+            "run"
+        } else {
+            "runs"
+        };
         let size = format_bytes(stats.file_bytes);
         let age = match stats.oldest_age_days {
             Some(0) => "oldest today".to_string(),
@@ -606,7 +625,11 @@ pub fn format_log_status_subtitle(
             parts.push(age);
         }
         if analysis.expired_entries > 0 {
-            let day_noun = if analysis.extra_days == 1 { "day" } else { "days" };
+            let day_noun = if analysis.extra_days == 1 {
+                "day"
+            } else {
+                "days"
+            };
             parts.push(format!(
                 "{} extra {day_noun} beyond {}-day limit",
                 analysis.extra_days, analysis.retention_days
@@ -639,7 +662,11 @@ pub fn format_trim_dialog_body(display_path: &str, analysis: &TrimAnalysis) -> S
 
 /// Confirmation body shown when clicking Clear on the Run Log File row.
 pub fn format_clear_dialog_body(display_path: &str, stats: &RunLogStats) -> String {
-    let noun = if stats.entry_count == 1 { "entry" } else { "entries" };
+    let noun = if stats.entry_count == 1 {
+        "entry"
+    } else {
+        "entries"
+    };
     let size = format_bytes(stats.file_bytes);
     format!(
         "This will remove {} saved {noun} ({size}) from {display_path}. Future runs will still be logged while Run History Log is enabled.",
@@ -763,11 +790,15 @@ mod tests {
         );
         assert_eq!(
             state_log_path_from(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/state/fedora-updater/runs.jsonl"))
+            Some(PathBuf::from(
+                "/home/u/.local/state/fedora-updater/runs.jsonl"
+            ))
         );
         assert_eq!(
             state_log_path_from(None, Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/state/fedora-updater/runs.jsonl"))
+            Some(PathBuf::from(
+                "/home/u/.local/state/fedora-updater/runs.jsonl"
+            ))
         );
         assert_eq!(state_log_path_from(None, None), None);
     }
@@ -787,8 +818,14 @@ mod tests {
         let old_ts = now - 120 * SECS_PER_DAY;
         let recent_ts = now - 10 * SECS_PER_DAY;
 
-        append_and_maintain(&path, &sample_entry(old_ts, RunKind::Check, 5), 365, None, old_ts)
-            .unwrap();
+        append_and_maintain(
+            &path,
+            &sample_entry(old_ts, RunKind::Check, 5),
+            365,
+            None,
+            old_ts,
+        )
+        .unwrap();
         append_and_maintain(
             &path,
             &sample_entry(recent_ts, RunKind::Check, 3),
@@ -815,10 +852,22 @@ mod tests {
         let very_old = now - 305 * SECS_PER_DAY; // 275 extra days past 30d limit
         let recent = now - 5 * SECS_PER_DAY;
 
-        append_and_maintain(&path, &sample_entry(very_old, RunKind::Check, 2), 365, None, very_old)
-            .unwrap();
-        append_and_maintain(&path, &sample_entry(recent, RunKind::Check, 4), 365, None, recent)
-            .unwrap();
+        append_and_maintain(
+            &path,
+            &sample_entry(very_old, RunKind::Check, 2),
+            365,
+            None,
+            very_old,
+        )
+        .unwrap();
+        append_and_maintain(
+            &path,
+            &sample_entry(recent, RunKind::Check, 4),
+            365,
+            None,
+            recent,
+        )
+        .unwrap();
 
         let analysis = inspect_log(&path, 30, now);
         assert_eq!(analysis.stats.entry_count, 2);

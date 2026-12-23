@@ -504,7 +504,10 @@ Devices with no available firmware updates:
 
         let decomp = parse_progress_line("Decompressing…: 50.0%");
         assert_eq!(decomp.status, None);
-        assert_eq!(decomp.phase_label.as_deref(), Some("Decompressing firmware"));
+        assert_eq!(
+            decomp.phase_label.as_deref(),
+            Some("Decompressing firmware")
+        );
         assert_eq!(decomp.progress, Some(0.5));
 
         let writing = parse_progress_line("Writing… Percentage=60");
@@ -563,7 +566,10 @@ Devices with no available firmware updates:
         assert!(check_output_is_no_updates("Nothing to do\n", 2));
         assert!(check_output_is_no_updates("No updatable devices\n", 2));
 
-        assert!(!check_output_is_no_updates("fwupdmgr: command not found", 2));
+        assert!(!check_output_is_no_updates(
+            "fwupdmgr: command not found",
+            2
+        ));
         assert!(!check_output_is_no_updates(
             "fwupdmgr: command not found",
             127

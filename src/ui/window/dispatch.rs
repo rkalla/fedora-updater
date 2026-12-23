@@ -27,10 +27,7 @@ use super::render::{
 };
 use super::widgets::Widgets;
 
-pub(super) fn prepare_for_operation(
-    console: &Rc<RefCell<ConsoleBuffer>>,
-    widgets: &Widgets,
-) {
+pub(super) fn prepare_for_operation(console: &Rc<RefCell<ConsoleBuffer>>, widgets: &Widgets) {
     cancel_cleanup_work(widgets);
     stop_reboot_monitor(widgets);
     close_inspector(widgets);
@@ -49,7 +46,13 @@ pub(super) fn start_check(
     then_apply: bool,
 ) {
     if !state.borrow().can_start_check() {
-        let _ = dispatch(state, console, widgets, Event::StartCheck { then_apply }, true);
+        let _ = dispatch(
+            state,
+            console,
+            widgets,
+            Event::StartCheck { then_apply },
+            true,
+        );
         return;
     }
 
@@ -74,7 +77,15 @@ pub(super) fn start_check(
     }
 
     prepare_for_operation(console, widgets);
-    if dispatch(state, console, widgets, Event::StartCheck { then_apply }, true).is_err() {
+    if dispatch(
+        state,
+        console,
+        widgets,
+        Event::StartCheck { then_apply },
+        true,
+    )
+    .is_err()
+    {
         return;
     }
     if !check_requires_helper_auth(ostree, widgets.native_dnf_available.get(), &config)
@@ -191,7 +202,14 @@ pub(super) fn begin_apply(
             return;
         }
     }
-    run_apply_transition(state, console, widgets, tx, Event::StartApply, ApplyMode::Live);
+    run_apply_transition(
+        state,
+        console,
+        widgets,
+        tx,
+        Event::StartApply,
+        ApplyMode::Live,
+    );
 }
 
 pub(super) fn begin_apply_selected(
@@ -248,7 +266,9 @@ pub(super) fn dispatch(
 /// Stores `SessionReady` for a helper `SessionStarted`. Returns whether that
 /// event was written. The caller must not hold a `Ref` on `state`: `borrow_mut`
 /// panics instead of leaving the window on Authenticating.
-pub(super) fn commit_session_started(state: &Rc<RefCell<AppState>>) -> Result<bool, state::TransitionError> {
+pub(super) fn commit_session_started(
+    state: &Rc<RefCell<AppState>>,
+) -> Result<bool, state::TransitionError> {
     let purpose = {
         let borrowed = state.borrow();
         session_started_purpose(&borrowed.phase)
@@ -382,8 +402,8 @@ pub(super) fn handle_worker_with_reboot(
 
     let was_running = matches!(state.borrow().phase, Phase::Running(_));
     let check_finished = matches!(ev, Event::CheckComplete { .. });
-    let apply_finished =
-        matches!(ev, Event::ApplyComplete { .. }) || (was_running && matches!(ev, Event::Fail { .. }));
+    let apply_finished = matches!(ev, Event::ApplyComplete { .. })
+        || (was_running && matches!(ev, Event::Fail { .. }));
     if matches!(ev, Event::ApplyProgress { .. }) {
         widgets.last_output.set(Some(Instant::now()));
     }

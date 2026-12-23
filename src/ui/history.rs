@@ -117,7 +117,10 @@ impl HistoryView {
 
         let source_toggles = libadwaita::ToggleGroup::new();
         for (name, label) in [("all", "All"), ("dnf", "System"), ("fwupd", "Firmware")] {
-            let toggle = libadwaita::Toggle::builder().name(name).label(label).build();
+            let toggle = libadwaita::Toggle::builder()
+                .name(name)
+                .label(label)
+                .build();
             source_toggles.add(toggle);
         }
         source_toggles.set_active_name(Some("all"));
@@ -282,12 +285,14 @@ impl HistoryView {
 
         self.matched_count.set(matched);
         self.total_count.set(total);
-        self.status_label.set_label(&history_subtitle(matched, total));
+        self.status_label
+            .set_label(&history_subtitle(matched, total));
 
         if total == 0 {
             self.empty_page.set_title("No recorded update history");
-            self.empty_page
-                .set_description(Some("Completed system RPM and firmware updates appear here."));
+            self.empty_page.set_description(Some(
+                "Completed system RPM and firmware updates appear here.",
+            ));
             self.content_stack.set_visible_child_name("empty");
         } else if matched == 0 {
             self.empty_page.set_title("No matching history entries");

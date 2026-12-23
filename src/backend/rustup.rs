@@ -297,11 +297,8 @@ mod tests {
         std::fs::set_permissions(&path_rustup, perms).unwrap();
 
         assert_eq!(
-            find_rustup_binary_with(
-                Some(path_dir.as_os_str()),
-                Some(dir.path().as_os_str()),
-            )
-            .as_deref(),
+            find_rustup_binary_with(Some(path_dir.as_os_str()), Some(dir.path().as_os_str()),)
+                .as_deref(),
             Some(path_rustup.as_path())
         );
     }
@@ -404,8 +401,9 @@ mod tests {
             Some("stable-x86_64-unknown-linux-gnu")
         );
 
-        let done =
-            parse_progress_line("stable-x86_64-unknown-linux-gnu updated - rustc 1.87.0 (17067e9ac 2025-05-09)");
+        let done = parse_progress_line(
+            "stable-x86_64-unknown-linux-gnu updated - rustc 1.87.0 (17067e9ac 2025-05-09)",
+        );
         assert_eq!(
             done.package_name.as_deref(),
             Some("stable-x86_64-unknown-linux-gnu")

@@ -321,11 +321,15 @@ impl FakeRuntime {
     }
 
     pub fn push_local_step(&self, program: &str, required_args: &[&str], step: LocalStep) {
-        self.inner.lock().unwrap().local_steps.push_back(LocalMatcher {
-            program: program.into(),
-            required_args: required_args.iter().map(|s| (*s).to_string()).collect(),
-            step,
-        });
+        self.inner
+            .lock()
+            .unwrap()
+            .local_steps
+            .push_back(LocalMatcher {
+                program: program.into(),
+                required_args: required_args.iter().map(|s| (*s).to_string()).collect(),
+                step,
+            });
     }
 
     pub fn push_local_lines(
@@ -478,11 +482,9 @@ impl FakeRuntime {
                         .collect(),
                 ));
             }
-            let pos = s
-                .local_steps
-                .iter()
-                .position(|m| m.matches(program, args));
-            pos.and_then(|idx| s.local_steps.remove(idx)).map(|m| m.step)
+            let pos = s.local_steps.iter().position(|m| m.matches(program, args));
+            pos.and_then(|idx| s.local_steps.remove(idx))
+                .map(|m| m.step)
         };
         let Some(mut step) = step else {
             panic!("FakeRuntime: unscripted local command `{program}` args={args:?}");
@@ -518,7 +520,11 @@ impl FakeRuntime {
     }
 
     pub fn flatpak_native_apply_calls(&self) -> Vec<(bool, Vec<String>)> {
-        self.inner.lock().unwrap().flatpak_native_apply_calls.clone()
+        self.inner
+            .lock()
+            .unwrap()
+            .flatpak_native_apply_calls
+            .clone()
     }
 
     pub fn set_dnf_dbus_available(&self, available: bool) {
@@ -704,9 +710,7 @@ impl OrchestratorRuntime for FakeRuntime {
         let step = {
             let mut s = self.inner.lock().unwrap();
             s.helper_calls.push(cmd);
-            s.helper_steps
-                .get_mut(&cmd)
-                .and_then(VecDeque::pop_front)
+            s.helper_steps.get_mut(&cmd).and_then(VecDeque::pop_front)
         };
         let Some(mut step) = step else {
             panic!("FakeRuntime: unscripted helper command {cmd:?}");
@@ -796,9 +800,7 @@ impl OrchestratorRuntime for FakeRuntime {
                 s.flatpak_system_steps.pop_front()
             }
         };
-        res.unwrap_or_else(|| {
-            panic!("FakeRuntime: unscripted flatpak query user={user}")
-        })
+        res.unwrap_or_else(|| panic!("FakeRuntime: unscripted flatpak query user={user}"))
     }
 
     fn query_flatpak_unused(&self, user: bool) -> NativeOutcome<Vec<FlatpakListedRef>> {
@@ -954,16 +956,19 @@ impl OrchestratorRuntime for FakeRuntime {
     fn check_fwupd_reboot_dbus(&self) -> NativeOutcome<bool> {
         let mut s = self.inner.lock().unwrap();
         s.fwupd_dbus_reboot_calls += 1;
-        s.fwupd_dbus_reboot_steps
-            .pop_front()
-            .unwrap_or_else(|| NativeOutcome::Unavailable("fwupd D-Bus reboot check not scripted".into()))
+        s.fwupd_dbus_reboot_steps.pop_front().unwrap_or_else(|| {
+            NativeOutcome::Unavailable("fwupd D-Bus reboot check not scripted".into())
+        })
     }
 
     fn gnome_extensions_available(&self) -> bool {
         self.inner.lock().unwrap().gnome_extensions_available
     }
 
-    fn check_gnome_extensions(&self, on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
+    fn check_gnome_extensions(
+        &self,
+        on_line: &mut dyn FnMut(String),
+    ) -> NativeOutcome<Vec<Package>> {
         let step = {
             let mut s = self.inner.lock().unwrap();
             s.gnome_extensions_check_calls += 1;
@@ -1001,10 +1006,9 @@ impl OrchestratorRuntime for FakeRuntime {
             on_start(cancel);
         }
         if let Some(mut handler) = step.install_handler.take() {
-            let outcome =
-                apply_extensions_with(uuids, cancel, on_line, on_progress, |uuid| {
-                    handler(uuid, cancel)
-                });
+            let outcome = apply_extensions_with(uuids, cancel, on_line, on_progress, |uuid| {
+                handler(uuid, cancel)
+            });
             return NativeOutcome::Handled(Ok(outcome));
         }
         for l in step.lines {

@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use async_channel::Sender;
 
-use crate::backend::{brew, containers, dnf, fwupd, hooks, mise, rpm_ostree, rustup, NativeOutcome};
+use crate::backend::{
+    brew, containers, dnf, fwupd, hooks, mise, rpm_ostree, rustup, NativeOutcome,
+};
 use crate::helper_protocol::HelperCommand;
 use crate::model::{Package, RetryAction, UpdateSource};
 use crate::run_log::{
@@ -38,10 +40,7 @@ pub fn run_check_with_config(tx: Sender<WorkerMsg>, config: SourceConfig) {
 }
 
 /// Spawn [`execute_check_all`] on a background thread using a custom [`OrchestratorRuntime`].
-pub fn run_check_all_with<R: OrchestratorRuntime>(
-    tx: Sender<WorkerMsg>,
-    runtime: R,
-) -> WorkCancel {
+pub fn run_check_all_with<R: OrchestratorRuntime>(tx: Sender<WorkerMsg>, runtime: R) -> WorkCancel {
     run_check_all_with_config(tx, runtime, SourceConfig::all_enabled())
 }
 
@@ -133,7 +132,9 @@ pub(super) fn execute_check_all_inner<R: OrchestratorRuntime>(
     if config.all_disabled_for_host(ostree_booted) {
         ch.event(StateEvent::Fail {
             title: "All update sources are disabled".into(),
-            detail: "Enable at least one update source in Preferences (Ctrl+,) to check for updates.".into(),
+            detail:
+                "Enable at least one update source in Preferences (Ctrl+,) to check for updates."
+                    .into(),
             retry: RetryAction::CheckAgain,
         });
         return;
@@ -213,7 +214,9 @@ pub(super) fn execute_check_all_inner<R: OrchestratorRuntime>(
                     if !session_ensured {
                         match runtime.ensure_session() {
                             Ok(()) => session_ensured = true,
-                            Err(e) => return map_session_start_err(&ch, e, RetryAction::CheckAgain),
+                            Err(e) => {
+                                return map_session_start_err(&ch, e, RetryAction::CheckAgain)
+                            }
                         }
                     }
                     if !ch.is_current() {
@@ -594,20 +597,27 @@ pub(super) fn execute_check_all_inner<R: OrchestratorRuntime>(
                             return;
                         }
 
-                        run_helper_check(&ch, runtime, HelperCommand::CheckFwupd, "fwupd", |log, code| {
-                            let pkgs = fwupd::parse_get_updates(log);
-                            if code != 0 && pkgs.is_empty() {
-                                let lower = log.to_ascii_lowercase();
-                                if lower.contains("not found") || lower.contains("no such file") {
-                                    return Err("fwupd not available".into());
+                        run_helper_check(
+                            &ch,
+                            runtime,
+                            HelperCommand::CheckFwupd,
+                            "fwupd",
+                            |log, code| {
+                                let pkgs = fwupd::parse_get_updates(log);
+                                if code != 0 && pkgs.is_empty() {
+                                    let lower = log.to_ascii_lowercase();
+                                    if lower.contains("not found") || lower.contains("no such file")
+                                    {
+                                        return Err("fwupd not available".into());
+                                    }
+                                    if fwupd::check_output_is_no_updates(log, code) {
+                                        return Ok(vec![]);
+                                    }
+                                    return Err(format!("fwupdmgr get-updates exit {code}"));
                                 }
-                                if fwupd::check_output_is_no_updates(log, code) {
-                                    return Ok(vec![]);
-                                }
-                                return Err(format!("fwupdmgr get-updates exit {code}"));
-                            }
-                            Ok(pkgs)
-                        })
+                                Ok(pkgs)
+                            },
+                        )
                     }
                     Err(err) => Err(err),
                 }
@@ -753,10 +763,7 @@ fn run_flatpak_check<R: OrchestratorRuntime>(
     if let Some(warning) = check.warning {
         ch.line(tag, warning);
     }
-    ch.line(
-        tag,
-        format!("{} update(s) ({scope})", check.packages.len()),
-    );
+    ch.line(tag, format!("{} update(s) ({scope})", check.packages.len()));
     for package in &check.packages {
         if let Some((_, installs)) = package.detail.split_once("installs ") {
             ch.line(tag, format!("{} installs {installs}", package.name));
@@ -897,7 +904,10 @@ fn run_container_list_check<R: OrchestratorRuntime>(
         for line in log.lines().map(str::trim).filter(|l| !l.is_empty()).take(8) {
             ch.line(tag, line.to_string());
         }
-        return Err(format!("{tag}: {} list exited with {code}", label.to_ascii_lowercase()));
+        return Err(format!(
+            "{tag}: {} list exited with {code}",
+            label.to_ascii_lowercase()
+        ));
     }
 
     if !infos.is_empty() {
@@ -1013,12 +1023,7 @@ fn run_brew_check<R: OrchestratorRuntime>(
 }
 
 fn log_truncated_lines(ch: &WorkChannel, tag: &str, log: &str) {
-    for line in log
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .take(8)
-    {
+    for line in log.lines().map(str::trim).filter(|l| !l.is_empty()).take(8) {
         ch.line(tag, line.to_string());
     }
 }

@@ -70,7 +70,11 @@ pub(super) fn sync_shell_layout(w: &Widgets) {
     sync_release_upgrade_cards(w);
 }
 
-pub(super) fn can_selective_apply(packages: &[Package], native_dnf: bool, native_fwupd: bool) -> bool {
+pub(super) fn can_selective_apply(
+    packages: &[Package],
+    native_dnf: bool,
+    native_fwupd: bool,
+) -> bool {
     let has_selective = packages
         .iter()
         .any(|pkg| pkg.source.supports_selective_apply());
@@ -148,7 +152,11 @@ pub(super) fn open_or_toggle_inspector(w: &Widgets, pkg: Package) {
     }
 }
 
-pub(super) fn sync_inspector_from_packages(w: &Widgets, packages: &[Package], active_queue: &queue_list::QueueList) {
+pub(super) fn sync_inspector_from_packages(
+    w: &Widgets,
+    packages: &[Package],
+    active_queue: &queue_list::QueueList,
+) {
     let inspected = w.inspected_id.borrow().clone();
     let Some(id) = inspected else {
         return;
@@ -161,7 +169,11 @@ pub(super) fn sync_inspector_from_packages(w: &Widgets, packages: &[Package], ac
     }
 }
 
-pub(super) fn apply_source_filter(w: &Widgets, filter: sidebar::SourceFilter, package_count: usize) {
+pub(super) fn apply_source_filter(
+    w: &Widgets,
+    filter: sidebar::SourceFilter,
+    package_count: usize,
+) {
     w.source_filter.set(filter);
     w.sidebar.select_source(filter);
     for queue in [&w.check_queue, &w.ready_queue, &w.run_queue, &w.done_queue] {
@@ -204,11 +216,8 @@ pub(super) fn update_ready_filter_chrome(w: &Widgets, total_packages: usize) {
         w.ready_clear_filter.set_visible(false);
     }
 
-    w.ready_list_stack.set_visible_child_name(if matched > 0 {
-        "list"
-    } else {
-        "empty-filter"
-    });
+    w.ready_list_stack
+        .set_visible_child_name(if matched > 0 { "list" } else { "empty-filter" });
 }
 
 pub(super) fn sync_apply_mode_action_state(w: &Widgets, mode: ApplyMode, canonical: &str) {
@@ -657,7 +666,8 @@ fn render_running(running: &RunningState, elapsed: u64, last_console: &str, w: &
         .and_then(|i| packages.get(i))
         .filter(|cur| !cur.status.is_done())
         .map(|cur| cur.id.as_str());
-    w.run_queue.sync(&remaining, active_id, running.work_progress);
+    w.run_queue
+        .sync(&remaining, active_id, running.work_progress);
     w.run_list_slot.set_visible(!remaining.is_empty());
 
     let completed: Vec<&Package> = packages.iter().filter(|p| p.status.is_done()).collect();
@@ -756,7 +766,8 @@ pub(super) fn sync_cleanup_cards(w: &Widgets, state: &AppState) {
     let on_idle_current = matches!(state.phase, Phase::Idle(IdleScreen::Current { .. }));
     let on_done = matches!(state.phase, Phase::Done { .. });
 
-    w.idle_cleanup.paint(plan.as_ref(), running, on_idle_current);
+    w.idle_cleanup
+        .paint(plan.as_ref(), running, on_idle_current);
     w.idle_cleanup_slot
         .set_visible(w.idle_cleanup.root().get_visible());
 
@@ -770,10 +781,9 @@ fn toolbar_styles_for_phase(phase: &Phase) -> (ToolbarStyle, ToolbarStyle) {
         Phase::Idle(_) | Phase::Authenticating { .. } | Phase::Failed { .. } => {
             (ToolbarStyle::Flat, ToolbarStyle::Flat)
         }
-        Phase::Checking { .. }
-        | Phase::Ready { .. }
-        | Phase::Running(_)
-        | Phase::Done { .. } => (ToolbarStyle::Raised, ToolbarStyle::Raised),
+        Phase::Checking { .. } | Phase::Ready { .. } | Phase::Running(_) | Phase::Done { .. } => {
+            (ToolbarStyle::Raised, ToolbarStyle::Raised)
+        }
     }
 }
 
@@ -986,7 +996,9 @@ pub(super) fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
                 w.done_problem_banner.set_revealed(false);
             }
             w.done_summary_detail
-                .set_text(&done_clean_summary_for_packages(upgraded, packages, duration));
+                .set_text(&done_clean_summary_for_packages(
+                    upgraded, packages, duration,
+                ));
             let monitor = w.reboot_monitor.borrow().clone();
             let show_reboot_card = monitor.should_show_card(*needs_reboot);
             w.done_summary_clamp
@@ -1002,13 +1014,12 @@ pub(super) fn render(state: &AppState, console: &ConsoleBuffer, w: &Widgets) {
                     w.done_reboot_card.add_css_class("reboot-card-ready");
                 }
             }
-            w.done_reboot_leading_stack.set_visible_child_name(
-                if reboot_chrome.show_spinner {
+            w.done_reboot_leading_stack
+                .set_visible_child_name(if reboot_chrome.show_spinner {
                     "spinner"
                 } else {
                     "icon"
-                },
-            );
+                });
             w.done_reboot_icon
                 .set_icon_name(Some(reboot_chrome.icon_name));
             w.done_reboot_icon.remove_css_class("warning");

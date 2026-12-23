@@ -852,7 +852,11 @@ wait
         let mut out = Vec::new();
         let code = drain_child(child, &mut out);
         assert_eq!(code, 42);
-        assert!(out.is_empty(), "expected empty output, got {:?}", String::from_utf8_lossy(&out));
+        assert!(
+            out.is_empty(),
+            "expected empty output, got {:?}",
+            String::from_utf8_lossy(&out)
+        );
     }
 
     #[test]
@@ -876,13 +880,22 @@ wait
 
         let text = String::from_utf8(out).expect("utf-8");
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.contains(&"__DRAW__ dl 25%"), "missing draw 25% in {lines:?}");
-        assert!(lines.contains(&"__DRAW__ dl 75%"), "missing draw 75% in {lines:?}");
+        assert!(
+            lines.contains(&"__DRAW__ dl 25%"),
+            "missing draw 25% in {lines:?}"
+        );
+        assert!(
+            lines.contains(&"__DRAW__ dl 75%"),
+            "missing draw 75% in {lines:?}"
+        );
         assert!(
             lines.contains(&"__LINE__ dl 100%"),
             "missing committed crlf line in {lines:?}"
         );
-        assert!(lines.contains(&"__LINE__ warn"), "missing stderr line in {lines:?}");
+        assert!(
+            lines.contains(&"__LINE__ warn"),
+            "missing stderr line in {lines:?}"
+        );
     }
 
     #[test]

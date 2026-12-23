@@ -2,11 +2,11 @@
 
 use crate::backend::dnf::package_implies_reboot;
 use crate::backend::logind::{format_blocker, CanRebootStatus, RebootProbe, ShutdownInhibitor};
-use crate::state::Phase;
 use crate::model::{
     count_by_source, format_bytes, total_download_bytes, ApplyMode, AuthPurpose, IdleScreen,
     Package, PackageStatus, RetryAction, RunPass, SourceCategory, UpdateSource,
 };
+use crate::state::Phase;
 
 pub const ABOUT_NAME: &str = "Fedora Updater";
 pub const ABOUT_COMMENTS: &str =
@@ -46,9 +46,7 @@ pub fn idle_chrome(screen: &IdleScreen) -> IdleChrome {
                     .into(),
             ),
         },
-        IdleScreen::Current { checked_at, detail } => {
-            up_to_date_chrome(checked_at, detail.clone())
-        }
+        IdleScreen::Current { checked_at, detail } => up_to_date_chrome(checked_at, detail.clone()),
         IdleScreen::Warning { title, detail, .. } => IdleChrome {
             title,
             icon: "dialog-warning-symbolic",
@@ -1047,7 +1045,10 @@ pub fn reboot_ready_notification(packages: &[Package]) -> DesktopNotification {
     DesktopNotification {
         id: COMPLETION_NOTIFICATION_ID,
         title: "Ready to Restart".into(),
-        body: format!("Background tasks finished. {}", reboot_trigger_summary(packages)),
+        body: format!(
+            "Background tasks finished. {}",
+            reboot_trigger_summary(packages)
+        ),
     }
 }
 
@@ -1141,7 +1142,9 @@ pub fn phase_completion_notification(
                 let body = if *needs_reboot {
                     format!("{failed} of {total} updates failed. Restart recommended for applied updates.")
                 } else {
-                    format!("{failed} of {total} updates failed. Review the Activity Log for details.")
+                    format!(
+                        "{failed} of {total} updates failed. Review the Activity Log for details."
+                    )
                 };
                 Some(DesktopNotification {
                     id: COMPLETION_NOTIFICATION_ID,
@@ -1265,7 +1268,10 @@ pub fn parse_os_release_pretty_name(os_release: &str) -> Option<String> {
 
 /// Replace a leading `$HOME` directory with `~` so usernames are not leaked in copied paths.
 pub fn redact_home_path(path: &str, home: Option<&str>) -> String {
-    let Some(home) = home.map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) else {
+    let Some(home) = home
+        .map(|h| h.trim_end_matches('/'))
+        .filter(|h| !h.is_empty())
+    else {
         return path.to_string();
     };
     if path == home {
@@ -1352,11 +1358,7 @@ pub fn format_issue_diagnostics(diag: &IssueDiagnostics) -> String {
         Some(path) if !path.is_empty() => format!("v{} (`{path}`)", diag.app_version),
         _ => format!("v{}", diag.app_version),
     };
-    let os_name = diag
-        .host
-        .os_pretty_name
-        .as_deref()
-        .unwrap_or("Unknown OS");
+    let os_name = diag.host.os_pretty_name.as_deref().unwrap_or("Unknown OS");
     let host_mode = if diag.ostree_booted {
         "Atomic / OSTree (rpm-ostree)"
     } else {
@@ -1548,8 +1550,7 @@ mod tests {
         assert_eq!(groups, 3);
         assert_eq!(status, "System · Apps · Firmware done");
 
-        let (frac, groups, status) =
-            check_progress(&[UpdateSource::Dnf, UpdateSource::Firmware]);
+        let (frac, groups, status) = check_progress(&[UpdateSource::Dnf, UpdateSource::Firmware]);
         assert!((frac - 0.5).abs() < 1e-9);
         assert_eq!(groups, 2);
         assert_eq!(status, "System done · Apps in progress · Firmware queued");
@@ -1679,7 +1680,10 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(just_stalled.mode, QuietMode::Stalled);
-        assert_eq!(just_stalled.banner.as_deref(), Some("No output for 2 minutes."));
+        assert_eq!(
+            just_stalled.banner.as_deref(),
+            Some("No output for 2 minutes.")
+        );
 
         // CacheGrowing takes priority even at quiet_secs == 0 or >= 120.
         let growing_immediately = quiet_ui(QuietInput {
@@ -1852,7 +1856,10 @@ mod tests {
             "Applying"
         );
         assert_eq!(run_heading("Verifying", RunPass::Download), "Verifying");
-        assert_eq!(run_heading("Verifying firmware", RunPass::Apply), "Verifying");
+        assert_eq!(
+            run_heading("Verifying firmware", RunPass::Apply),
+            "Verifying"
+        );
         assert_eq!(run_heading("Starting…", RunPass::Download), "Updating");
     }
 
@@ -1890,7 +1897,10 @@ mod tests {
             ),
             "System"
         );
-        assert_eq!(now_playing_subtitle("kernel", "Installing", None), "Installing");
+        assert_eq!(
+            now_playing_subtitle("kernel", "Installing", None),
+            "Installing"
+        );
         assert_eq!(now_playing_subtitle("kernel", "", None), "");
     }
 
@@ -2028,18 +2038,9 @@ mod tests {
             checking_footnote(1, Some("about 1 minute")),
             "about 1 minute · 1 of 3 sources"
         );
-        assert_eq!(
-            soft_error_banner_title(0),
-            "0 sources could not be checked"
-        );
-        assert_eq!(
-            soft_error_banner_title(1),
-            "1 source could not be checked"
-        );
-        assert_eq!(
-            soft_error_banner_title(3),
-            "3 sources could not be checked"
-        );
+        assert_eq!(soft_error_banner_title(0), "0 sources could not be checked");
+        assert_eq!(soft_error_banner_title(1), "1 source could not be checked");
+        assert_eq!(soft_error_banner_title(3), "3 sources could not be checked");
         assert_eq!(ready_banner_title(&[]), None);
         assert_eq!(
             ready_banner_title(&["dnf failed".into()]).as_deref(),
@@ -2170,10 +2171,7 @@ mod tests {
             pipeline_stage("Updating Flatpak", RunPass::Download),
             PipelineStage::Install
         );
-        assert_eq!(
-            pipeline_stage("", RunPass::Apply),
-            PipelineStage::Install
-        );
+        assert_eq!(pipeline_stage("", RunPass::Apply), PipelineStage::Install);
 
         assert_eq!(
             pipeline_stage("Verifying", RunPass::Apply),
@@ -2315,7 +2313,11 @@ mod tests {
             phase_completion_notification(&ready, true, false).expect("ready notification");
         assert_eq!(check_notif.id, COMPLETION_NOTIFICATION_ID);
         assert_eq!(check_notif.title, "Updates Ready to Review");
-        assert!(check_notif.body.contains("1 update available"), "{}", check_notif.body);
+        assert!(
+            check_notif.body.contains("1 update available"),
+            "{}",
+            check_notif.body
+        );
 
         // No notification when check produced nothing or flags are unset.
         assert_eq!(phase_completion_notification(&ready, false, false), None);
@@ -2353,8 +2355,15 @@ mod tests {
         };
         let reboot_notif =
             phase_completion_notification(&done_reboot, false, true).expect("reboot done");
-        assert_eq!(reboot_notif.title, "Updates Installed — Restart Recommended");
-        assert!(reboot_notif.body.contains("kernel"), "{}", reboot_notif.body);
+        assert_eq!(
+            reboot_notif.title,
+            "Updates Installed — Restart Recommended"
+        );
+        assert!(
+            reboot_notif.body.contains("kernel"),
+            "{}",
+            reboot_notif.body
+        );
 
         let mut failed_pkg = completed_pkg;
         failed_pkg.status = PackageStatus::Failed;
@@ -2368,8 +2377,16 @@ mod tests {
         let partial_notif =
             phase_completion_notification(&done_partial, false, true).expect("partial done");
         assert_eq!(partial_notif.title, "Updates Finished With Problems");
-        assert!(partial_notif.body.contains("1 of 1"), "{}", partial_notif.body);
-        assert!(partial_notif.body.contains("Restart recommended"), "{}", partial_notif.body);
+        assert!(
+            partial_notif.body.contains("1 of 1"),
+            "{}",
+            partial_notif.body
+        );
+        assert!(
+            partial_notif.body.contains("Restart recommended"),
+            "{}",
+            partial_notif.body
+        );
 
         let mut glibc = Package::new_dnf("glibc", "x86_64", "2.43-10.fc44", "updates");
         glibc.status = PackageStatus::Completed;
@@ -2383,7 +2400,10 @@ mod tests {
         let scriptlet_reboot_notif =
             phase_completion_notification(&done_scriptlet_reboot, false, true)
                 .expect("scriptlet reboot done");
-        assert_eq!(scriptlet_reboot_notif.title, "Updates Finished With Problems");
+        assert_eq!(
+            scriptlet_reboot_notif.title,
+            "Updates Finished With Problems"
+        );
         assert!(
             scriptlet_reboot_notif.body.contains("Scriptlet error"),
             "{}",
@@ -2405,9 +2425,14 @@ mod tests {
         let scriptlet_no_reboot_notif =
             phase_completion_notification(&done_scriptlet_no_reboot, false, true)
                 .expect("scriptlet no reboot done");
-        assert_eq!(scriptlet_no_reboot_notif.title, "Updates Finished With Problems");
+        assert_eq!(
+            scriptlet_no_reboot_notif.title,
+            "Updates Finished With Problems"
+        );
         assert!(
-            scriptlet_no_reboot_notif.body.contains("Review the Activity Log"),
+            scriptlet_no_reboot_notif
+                .body
+                .contains("Review the Activity Log"),
             "{}",
             scriptlet_no_reboot_notif.body
         );
@@ -2417,8 +2442,7 @@ mod tests {
             detail: "System: dependency conflict".into(),
             retry: RetryAction::CheckAgain,
         };
-        let fail_notif =
-            phase_completion_notification(&failed, false, true).expect("apply failed");
+        let fail_notif = phase_completion_notification(&failed, false, true).expect("apply failed");
         assert_eq!(fail_notif.title, "Update Failed");
         assert_eq!(fail_notif.body, "System: dependency conflict");
     }
@@ -2426,7 +2450,12 @@ mod tests {
     #[test]
     fn phase2_cta_selection_history_and_size_delta_helpers() {
         assert_eq!(
-            window_header(HeaderView::History { subtitle: "12 transactions" }, false),
+            window_header(
+                HeaderView::History {
+                    subtitle: "12 transactions"
+                },
+                false
+            ),
             HeaderChrome {
                 title: "Update History".into(),
                 subtitle: "12 transactions".into(),
@@ -2476,7 +2505,10 @@ mod tests {
             selection_summary_text(3, 5, Some(2 * 1024 * 1024)),
             "3 of 5 selected · 2.0 MB"
         );
-        assert_eq!(selection_summary_text(0, 5, Some(2 * 1024 * 1024)), "0 of 5 selected");
+        assert_eq!(
+            selection_summary_text(0, 5, Some(2 * 1024 * 1024)),
+            "0 of 5 selected"
+        );
 
         assert_eq!(format_size_delta(0), "0 B");
         assert_eq!(format_size_delta(2 * 1024 * 1024), "+2.0 MB");
@@ -2588,7 +2620,10 @@ mod tests {
             Some("Adds blur to GNOME Shell".into()),
             Some("https://github.com/aunetx/blur-my-shell".into()),
         );
-        assert_eq!(source_summary_line(std::slice::from_ref(&ext)), "0 system · 0 apps · 0 firmware · 1 extensions");
+        assert_eq!(
+            source_summary_line(std::slice::from_ref(&ext)),
+            "0 system · 0 apps · 0 firmware · 1 extensions"
+        );
 
         ext.status = PackageStatus::Completed;
         assert!(has_completed_gnome_extensions(std::slice::from_ref(&ext)));
@@ -2670,11 +2705,7 @@ mod tests {
         let clean = done_clean_summary_for_packages(2, &done_pkgs, "12s");
         assert!(clean.contains("No restart needed"), "{clean}");
 
-        let enabled = [
-            UpdateSource::Dnf,
-            UpdateSource::Rustup,
-            UpdateSource::Mise,
-        ];
+        let enabled = [UpdateSource::Dnf, UpdateSource::Rustup, UpdateSource::Mise];
         let (_frac, done, total, status) =
             check_progress_for_sources(&[UpdateSource::Dnf, UpdateSource::Rustup], &enabled);
         assert_eq!(done, 1);
@@ -2697,10 +2728,7 @@ mod tests {
             redact_home_path("/home/alice/bin/fedora-updater", Some("/home/alice")),
             "~/bin/fedora-updater"
         );
-        assert_eq!(
-            redact_home_path("/home/alice", Some("/home/alice/")),
-            "~"
-        );
+        assert_eq!(redact_home_path("/home/alice", Some("/home/alice/")), "~");
         assert_eq!(
             redact_home_path("/home/alice2/bin/fedora-updater", Some("/home/alice")),
             "/home/alice2/bin/fedora-updater"
@@ -2759,15 +2787,18 @@ mod tests {
         let formatted = format_issue_diagnostics(&diag);
         assert!(formatted.starts_with("### System & App Information\n"));
         assert!(!formatted.ends_with('\n'));
-        assert!(formatted.contains("- **Fedora Updater:** v0.6.0 (`~/Dev/fedora-updater/bin/fedora-updater`)"));
+        assert!(formatted
+            .contains("- **Fedora Updater:** v0.6.0 (`~/Dev/fedora-updater/bin/fedora-updater`)"));
         assert!(formatted.contains("- **OS:** Fedora Linux 44 (Workstation Edition) (x86_64)"));
         assert!(formatted.contains("- **Host Mode:** Standard (DNF)"));
         assert!(formatted.contains("- **Kernel:** 6.14.11-300.fc44.x86_64"));
         assert!(formatted.contains("- **Desktop / Session:** niri · wayland"));
         assert!(formatted.contains("- **Backends:** DNF: dnf5daemon D-Bus · fwupd: D-Bus"));
-        assert!(formatted.contains("- **Enabled Sources:** dnf, flatpak, fwupd (2 custom hooks enabled)"));
+        assert!(formatted
+            .contains("- **Enabled Sources:** dnf, flatpak, fwupd (2 custom hooks enabled)"));
         assert!(formatted.contains("- **Available Sources:** dnf, flatpak, fwupd, rustup"));
-        assert!(formatted.contains("- **App State:** Ready (3 pending, 0 warnings) · Activity Log: 42 lines"));
+        assert!(formatted
+            .contains("- **App State:** Ready (3 pending, 0 warnings) · Activity Log: 42 lines"));
     }
 
     fn test_blocker(who: &str, why: &str) -> ShutdownInhibitor {
@@ -2795,7 +2826,10 @@ mod tests {
         assert!(!monitor.should_show_card(false));
 
         // Initial unblocked probe stays Recommended and does NOT notify.
-        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
         assert_eq!(eff, RebootProbeEffects::default());
         assert_eq!(monitor.readiness, RebootReadiness::Recommended);
         let chrome = reboot_card_chrome(&pkgs, &monitor);
@@ -2826,7 +2860,9 @@ mod tests {
         assert_eq!(chrome.style, RebootCardStyle::Amber);
         assert!(chrome.show_spinner);
         assert_eq!(chrome.title, "Waiting to Restart");
-        assert!(chrome.detail.contains("akmods (Akmods Transaction running)"));
+        assert!(chrome
+            .detail
+            .contains("akmods (Akmods Transaction running)"));
         assert!(chrome.detail.contains("fwupd (Flashing UEFI firmware)"));
         assert!(chrome.reboot_visible && !chrome.reboot_sensitive && !chrome.reboot_suggested);
         assert!(!chrome.show_cancel_auto);
@@ -2842,7 +2878,10 @@ mod tests {
         assert!(!chrome.detail.contains("fwupd"));
 
         // Last blocker clears -> green Ready + one-shot desktop notification!
-        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
         assert!(eff.notify_ready);
         assert!(!eff.trigger_auto_reboot);
         assert_eq!(monitor.readiness, RebootReadiness::Ready);
@@ -2857,7 +2896,10 @@ mod tests {
         assert!(chrome.reboot_visible && chrome.reboot_sensitive && chrome.reboot_suggested);
 
         // Duplicate unblocked probe while already Ready does NOT re-notify.
-        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
         assert!(!eff.notify_ready);
         assert_eq!(monitor.readiness, RebootReadiness::Ready);
 
@@ -2869,7 +2911,10 @@ mod tests {
         )));
         assert!(!eff.notify_ready);
         assert!(matches!(monitor.readiness, RebootReadiness::Waiting { .. }));
-        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
         assert!(eff.notify_ready);
         assert_eq!(monitor.readiness, RebootReadiness::Ready);
 
@@ -2887,7 +2932,10 @@ mod tests {
         let mut monitor = RebootMonitorState::default();
 
         // CanReboot == "no" with no blockers -> Disallowed (no spinner, disabled button).
-        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("no", vec![])));
+        let eff = monitor.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "no",
+            vec![],
+        )));
         assert_eq!(eff, RebootProbeEffects::default());
         assert!(matches!(
             monitor.readiness,
@@ -2928,7 +2976,10 @@ mod tests {
             "no",
             vec![akmods],
         )));
-        assert!(matches!(polkit_mon.readiness, RebootReadiness::Waiting { .. }));
+        assert!(matches!(
+            polkit_mon.readiness,
+            RebootReadiness::Waiting { .. }
+        ));
         let eff = polkit_mon.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
             "yes",
             vec![],
@@ -2955,7 +3006,10 @@ mod tests {
         let mut imm = RebootMonitorState::default();
         imm.arm_auto_reboot();
         assert!(imm.should_show_card(false));
-        let eff = imm.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("yes", vec![])));
+        let eff = imm.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "yes",
+            vec![],
+        )));
         assert!(eff.trigger_auto_reboot);
         assert!(!eff.notify_ready);
         assert!(!imm.auto_reboot_armed);
@@ -3036,9 +3090,15 @@ mod tests {
         // 6) Disallowed CanReboot disarms auto-reboot and never triggers reboot.
         let mut denied = RebootMonitorState::default();
         denied.arm_auto_reboot();
-        let eff = denied.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw("no", vec![])));
+        let eff = denied.apply_probe(RebootProbe::Preflight(RebootPreflight::from_raw(
+            "no",
+            vec![],
+        )));
         assert!(!eff.trigger_auto_reboot);
         assert!(!denied.auto_reboot_armed);
-        assert!(matches!(denied.readiness, RebootReadiness::Disallowed { .. }));
+        assert!(matches!(
+            denied.readiness,
+            RebootReadiness::Disallowed { .. }
+        ));
     }
 }

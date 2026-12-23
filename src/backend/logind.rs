@@ -814,7 +814,10 @@ mod tests {
             NativeOutcome::Handled(Ok(pf)) => {
                 assert!(matches!(
                     pf.can_reboot,
-                    CanRebootStatus::Yes | CanRebootStatus::Challenge | CanRebootStatus::No | CanRebootStatus::Na
+                    CanRebootStatus::Yes
+                        | CanRebootStatus::Challenge
+                        | CanRebootStatus::No
+                        | CanRebootStatus::Na
                 ));
             }
             NativeOutcome::Handled(Err(e)) => panic!("live logind error: {e}"),
@@ -853,39 +856,43 @@ mod tests {
             .spawn()
             .expect("spawn systemd-inhibit 1");
 
-        let recv_until = |pred: &dyn Fn(&RebootPreflight) -> bool, timeout: Duration| -> RebootPreflight {
-            let deadline = Instant::now() + timeout;
-            loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                assert!(!remaining.is_zero(), "timed out waiting for expected live logind probe");
-                let ctx = glib::MainContext::new();
-                let res = ctx.with_thread_default(|| {
-                    ctx.block_on(async {
-                        let mut recv_fut = Box::pin(rx.recv());
-                        let mut timer = Box::pin(glib::timeout_future(remaining));
-                        poll_fn(|cx| {
-                            if let Poll::Ready(v) = recv_fut.as_mut().poll(cx) {
-                                return Poll::Ready(Some(v));
-                            }
-                            if timer.as_mut().poll(cx).is_ready() {
-                                return Poll::Ready(None);
-                            }
-                            Poll::Pending
+        let recv_until =
+            |pred: &dyn Fn(&RebootPreflight) -> bool, timeout: Duration| -> RebootPreflight {
+                let deadline = Instant::now() + timeout;
+                loop {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    assert!(
+                        !remaining.is_zero(),
+                        "timed out waiting for expected live logind probe"
+                    );
+                    let ctx = glib::MainContext::new();
+                    let res = ctx.with_thread_default(|| {
+                        ctx.block_on(async {
+                            let mut recv_fut = Box::pin(rx.recv());
+                            let mut timer = Box::pin(glib::timeout_future(remaining));
+                            poll_fn(|cx| {
+                                if let Poll::Ready(v) = recv_fut.as_mut().poll(cx) {
+                                    return Poll::Ready(Some(v));
+                                }
+                                if timer.as_mut().poll(cx).is_ready() {
+                                    return Poll::Ready(None);
+                                }
+                                Poll::Pending
+                            })
+                            .await
                         })
-                        .await
-                    })
-                });
-                let probe = res
-                    .expect("thread-default context")
-                    .expect("timed out waiting for probe")
-                    .expect("watcher channel closed");
-                if let RebootProbe::Preflight(pf) = probe {
-                    if pred(&pf) {
-                        return pf;
+                    });
+                    let probe = res
+                        .expect("thread-default context")
+                        .expect("timed out waiting for probe")
+                        .expect("watcher channel closed");
+                    if let RebootProbe::Preflight(pf) = probe {
+                        if pred(&pf) {
+                            return pf;
+                        }
                     }
                 }
-            }
-        };
+            };
 
         let pf1 = recv_until(
             &|pf| pf.blockers.iter().any(|b| b.who == "fedora-updater-test-1"),

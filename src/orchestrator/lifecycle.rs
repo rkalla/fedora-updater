@@ -131,7 +131,8 @@ pub fn discover_cleanup_with<R: OrchestratorRuntime>(
                         .extend(cleanup::cleanup_items_from_flatpak_refs(&refs, user));
                 }
                 NativeOutcome::Handled(Err(err)) => {
-                    plan.warnings.push(format!("{scope_label} cleanup probe: {err}"));
+                    plan.warnings
+                        .push(format!("{scope_label} cleanup probe: {err}"));
                 }
                 NativeOutcome::Unavailable(_) => {
                     if runtime.has_flatpak_cli() {
@@ -167,7 +168,8 @@ pub fn discover_cleanup_with<R: OrchestratorRuntime>(
                                 }
                             }
                             Err(err) => {
-                                plan.warnings.push(format!("{scope_label} cleanup probe: {err}"));
+                                plan.warnings
+                                    .push(format!("{scope_label} cleanup probe: {err}"));
                             }
                         }
                     }
@@ -280,13 +282,8 @@ pub fn run_cleanup_with<R: OrchestratorRuntime>(
         }
         emit("orchestrator", format!("── Cleaning unused {label} ──"));
         let args = cleanup::flatpak_uninstall_unused_args(user);
-        let res = runtime.run_cancellable_local_env(
-            "flatpak",
-            &args,
-            &[],
-            cancel,
-            &mut |l| emit(tag, l),
-        );
+        let res =
+            runtime.run_cancellable_local_env("flatpak", &args, &[], cancel, &mut |l| emit(tag, l));
         if cancel.is_some_and(WorkCancel::is_cancelled) {
             cancelled = true;
             break;
@@ -311,7 +308,10 @@ pub fn run_cleanup_with<R: OrchestratorRuntime>(
             cancelled = true;
         } else if let Some(brew_bin) = runtime.brew_binary() {
             let tag = cleanup::CleanupSource::Homebrew.console_tag();
-            emit("orchestrator", "── Cleaning unused Homebrew formulae ──".into());
+            emit(
+                "orchestrator",
+                "── Cleaning unused Homebrew formulae ──".into(),
+            );
             let brew_str = brew_bin.to_string_lossy();
             let res = runtime.run_cancellable_local_env(
                 brew_str.as_ref(),
@@ -400,7 +400,11 @@ pub fn can_skip_check_auth_ui(native_dnf: bool) -> bool {
 
 /// Whether Check requires opening our `--helper` polkit session up front.
 /// Atomic OSTree hosts check zero-password via `rpm-ostree` and never use `--helper`.
-pub fn check_requires_helper_auth(ostree_booted: bool, native_dnf: bool, config: &SourceConfig) -> bool {
+pub fn check_requires_helper_auth(
+    ostree_booted: bool,
+    native_dnf: bool,
+    config: &SourceConfig,
+) -> bool {
     !ostree_booted && config.is_enabled(UpdateSource::Dnf) && !can_skip_check_auth_ui(native_dnf)
 }
 

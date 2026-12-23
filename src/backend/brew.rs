@@ -195,8 +195,8 @@ pub fn parse_outdated_json(output: &str) -> Result<Vec<Package>, String> {
     let json_slice = find_json_object_start(trimmed)
         .ok_or_else(|| "brew outdated output did not contain a JSON object".to_string())?;
 
-    let payload: OutdatedPayload = serde_json::from_str(json_slice)
-        .map_err(|e| format!("invalid brew outdated JSON: {e}"))?;
+    let payload: OutdatedPayload =
+        serde_json::from_str(json_slice).map_err(|e| format!("invalid brew outdated JSON: {e}"))?;
 
     if payload.formulae.is_none() && payload.casks.is_none() {
         return Err("brew outdated JSON missing `formulae` and `casks` fields".into());
@@ -395,12 +395,7 @@ fn extract_download_package(rest: &str) -> Option<String> {
         if (*seg == "manifests" || *seg == "blobs") && idx >= 1 {
             let prev = segments[idx - 1];
             // Versioned GHCR formulas look like `.../homebrew/core/python/3.12/manifests/...`
-            if idx >= 2
-                && prev
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_digit())
-            {
+            if idx >= 2 && prev.chars().next().is_some_and(|c| c.is_ascii_digit()) {
                 let base = segments[idx - 2];
                 if !matches!(base, "core" | "cask" | "v2") {
                     return Some(format!("{base}@{prev}"));
@@ -461,28 +456,44 @@ mod tests {
         // Non-executable file must be ignored.
         std::fs::write(&sys_brew, "not executable").unwrap();
         assert_eq!(
-            find_brew_binary_with(Some(path_dir.as_os_str()), Some(home_dir.as_os_str()), &sys_brew),
+            find_brew_binary_with(
+                Some(path_dir.as_os_str()),
+                Some(home_dir.as_os_str()),
+                &sys_brew
+            ),
             None
         );
 
         // Home fallback resolves when PATH and system fallback are missing/non-exec.
         let home_brew = write_exec_script(&home_brew_dir, "brew");
         assert_eq!(
-            find_brew_binary_with(Some(path_dir.as_os_str()), Some(home_dir.as_os_str()), &sys_brew),
+            find_brew_binary_with(
+                Some(path_dir.as_os_str()),
+                Some(home_dir.as_os_str()),
+                &sys_brew
+            ),
             Some(home_brew)
         );
 
         // System /home/linuxbrew/.linuxbrew/bin/brew beats ~/.linuxbrew/bin/brew when PATH lacks brew.
         let sys_exec = write_exec_script(&sys_dir, "brew");
         assert_eq!(
-            find_brew_binary_with(Some(path_dir.as_os_str()), Some(home_dir.as_os_str()), &sys_exec),
+            find_brew_binary_with(
+                Some(path_dir.as_os_str()),
+                Some(home_dir.as_os_str()),
+                &sys_exec
+            ),
             Some(sys_exec.clone())
         );
 
         // Explicit PATH entry wins over fallbacks.
         let path_brew = write_exec_script(&path_dir, "brew");
         assert_eq!(
-            find_brew_binary_with(Some(path_dir.as_os_str()), Some(home_dir.as_os_str()), &sys_exec),
+            find_brew_binary_with(
+                Some(path_dir.as_os_str()),
+                Some(home_dir.as_os_str()),
+                &sys_exec
+            ),
             Some(path_brew)
         );
     }
@@ -615,10 +626,7 @@ Warning: Some tap failed to refresh
         );
         assert_eq!(dl_ghcr.package_name.as_deref(), Some("ripgrep"));
         assert_eq!(dl_ghcr.status, Some(PackageStatus::Downloading));
-        assert_eq!(
-            dl_ghcr.phase_label.as_deref(),
-            Some("Downloading packages")
-        );
+        assert_eq!(dl_ghcr.phase_label.as_deref(), Some("Downloading packages"));
 
         let dl_ver = parse_progress_line(
             "==> Downloading https://ghcr.io/v2/homebrew/core/python/3.12/manifests/3.12.7",
@@ -637,7 +645,8 @@ Warning: Some tap failed to refresh
         assert_eq!(upg.status, Some(PackageStatus::Installing));
         assert_eq!(upg.phase_label.as_deref(), Some("Upgrading"));
 
-        let pour = parse_progress_line("==> Pouring python%403.12--3.12.7.x86_64_linux.bottle.tar.gz");
+        let pour =
+            parse_progress_line("==> Pouring python%403.12--3.12.7.x86_64_linux.bottle.tar.gz");
         assert_eq!(pour.package_name.as_deref(), Some("python@3.12"));
         assert_eq!(pour.status, Some(PackageStatus::Installing));
         assert_eq!(pour.phase_label.as_deref(), Some("Installing"));
@@ -649,7 +658,8 @@ Warning: Some tap failed to refresh
         assert_eq!(done.status, Some(PackageStatus::Completed));
         assert_eq!(done.progress, Some(1.0));
 
-        let done_cask = parse_progress_line("🍺  font-jetbrains-mono-nerd-font was successfully upgraded!");
+        let done_cask =
+            parse_progress_line("🍺  font-jetbrains-mono-nerd-font was successfully upgraded!");
         assert_eq!(
             done_cask.package_name.as_deref(),
             Some("font-jetbrains-mono-nerd-font")

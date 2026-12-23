@@ -84,7 +84,10 @@ pub trait OrchestratorRuntime: Send + 'static {
     fn gnome_extensions_available(&self) -> bool {
         false
     }
-    fn check_gnome_extensions(&self, _on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
+    fn check_gnome_extensions(
+        &self,
+        _on_line: &mut dyn FnMut(String),
+    ) -> NativeOutcome<Vec<Package>> {
         NativeOutcome::Unavailable(
             "GNOME Shell Extensions D-Bus unavailable in test runtime".into(),
         )
@@ -116,7 +119,9 @@ pub trait OrchestratorRuntime: Send + 'static {
         _on_draw: &mut dyn FnMut(String),
         _on_progress: &mut dyn FnMut(ProgressHint),
     ) -> NativeOutcome<flatpak::FlatpakApplyOutcome> {
-        NativeOutcome::Unavailable("libflatpak transaction apply unavailable in test runtime".into())
+        NativeOutcome::Unavailable(
+            "libflatpak transaction apply unavailable in test runtime".into(),
+        )
     }
     fn dnf_dbus_available(&self) -> bool {
         false
@@ -129,13 +134,13 @@ pub trait OrchestratorRuntime: Send + 'static {
         on_line: &mut dyn FnMut(String),
     ) -> NativeOutcome<dnf_dbus::DnfCheckReport> {
         match self.check_dnf_dbus(on_line) {
-            NativeOutcome::Handled(Ok(packages)) => NativeOutcome::Handled(Ok(
-                dnf_dbus::DnfCheckReport {
+            NativeOutcome::Handled(Ok(packages)) => {
+                NativeOutcome::Handled(Ok(dnf_dbus::DnfCheckReport {
                     packages,
                     meta: None,
                     retried: false,
-                },
-            )),
+                }))
+            }
             NativeOutcome::Handled(Err(e)) => NativeOutcome::Handled(Err(e)),
             NativeOutcome::Unavailable(r) => NativeOutcome::Unavailable(r),
         }
@@ -153,7 +158,10 @@ pub trait OrchestratorRuntime: Send + 'static {
     ) -> NativeOutcome<dnf_dbus::DnfApplyOutcome> {
         NativeOutcome::Unavailable("dnf5daemon D-Bus unavailable in test runtime".into())
     }
-    fn query_dnf_history(&self, _limit: i64) -> NativeOutcome<Vec<dnf_dbus::DnfHistoryTransaction>> {
+    fn query_dnf_history(
+        &self,
+        _limit: i64,
+    ) -> NativeOutcome<Vec<dnf_dbus::DnfHistoryTransaction>> {
         NativeOutcome::Unavailable("dnf5daemon D-Bus unavailable in test runtime".into())
     }
     fn query_fwupd_history(&self) -> NativeOutcome<Vec<fwupd_dbus::FwupdHistoryEntry>> {
@@ -276,7 +284,10 @@ impl OrchestratorRuntime for SystemRuntime {
         gnome_extensions::is_available()
     }
 
-    fn check_gnome_extensions(&self, on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Package>> {
+    fn check_gnome_extensions(
+        &self,
+        on_line: &mut dyn FnMut(String),
+    ) -> NativeOutcome<Vec<Package>> {
         gnome_extensions::check_updates(on_line)
     }
 
@@ -395,7 +406,12 @@ impl OrchestratorRuntime for SystemRuntime {
 /// Committed lines join `log`. Live `\r` updates update the console and the
 /// progress parser, and stay out of the log so a redraw cannot be parsed as
 /// a second package line.
-pub(super) fn accept_helper_line(ch: &WorkChannel, tag: &str, log: &mut String, raw: &str) -> String {
+pub(super) fn accept_helper_line(
+    ch: &WorkChannel,
+    tag: &str,
+    log: &mut String,
+    raw: &str,
+) -> String {
     match split_helper_line(raw) {
         HelperOutput::Draw(text) => {
             ch.live_line(tag, text.clone());

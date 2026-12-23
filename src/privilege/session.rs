@@ -237,9 +237,7 @@ impl PrivilegedSession {
                 return Err(SessionError::Closed);
             };
             writeln!(stdin, "{req}").map_err(|e| SessionError::Io(e.to_string()))?;
-            stdin
-                .flush()
-                .map_err(|e| SessionError::Io(e.to_string()))?;
+            stdin.flush().map_err(|e| SessionError::Io(e.to_string()))?;
         }
 
         loop {
@@ -453,9 +451,7 @@ fn run_local_command_inner(
     }
 
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     for &(k, v) in envs {
         cmd.env(k, v);
     }
@@ -658,7 +654,8 @@ printf 'stdout-done\n'
         let code = res.expect("run_local_command should succeed");
         assert_eq!(code, 0);
         assert!(lines.iter().any(|l| l == "stdout-done"));
-        let stderr_lines: Vec<&String> = lines.iter().filter(|l| l.starts_with("stderr-")).collect();
+        let stderr_lines: Vec<&String> =
+            lines.iter().filter(|l| l.starts_with("stderr-")).collect();
         assert_eq!(stderr_lines.len(), 160);
         let stderr_bytes: usize = stderr_lines.iter().map(|l| l.len() + 1).sum();
         assert!(
@@ -682,11 +679,9 @@ printf 'stdout-done\n'
         assert!(lines.contains(&"local-err".to_string()));
 
         // Missing executable returns Spawn error.
-        let missing = run_local_command(
-            "/nonexistent-fedora-updater-test-bin-xyz",
-            &[],
-            |_| panic!("should not emit lines"),
-        );
+        let missing = run_local_command("/nonexistent-fedora-updater-test-bin-xyz", &[], |_| {
+            panic!("should not emit lines")
+        });
         assert!(matches!(missing, Err(SessionError::Spawn(_))));
 
         // Empty output with exit 0 emits zero lines.
@@ -773,7 +768,8 @@ wait
 
     #[test]
     fn start_direct_missing_paths_report_helper_not_found_or_spawn() {
-        let rel = PrivilegedSession::start_direct(Path::new("nonexistent-fedora-updater-helper-xyz"));
+        let rel =
+            PrivilegedSession::start_direct(Path::new("nonexistent-fedora-updater-helper-xyz"));
         assert!(
             matches!(rel, Err(SessionError::HelperNotFound(_))),
             "expected HelperNotFound for relative path, got {:?}",

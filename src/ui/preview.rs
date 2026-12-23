@@ -44,10 +44,7 @@ pub fn initial_console() -> ConsoleBuffer {
         console.push_committed_tagged("dnf", "Repositories loaded.");
         console.push_committed_tagged("dnf", "[3/5] Installing gnome-shell-48.2-1.fc44.x86_64");
         console.push_committed_tagged("flatpak-user", "Syncing flathub metadata");
-        console.push_committed_tagged(
-            "gnome-ext",
-            "Update available: Blur my Shell (v47 -> v48)",
-        );
+        console.push_committed_tagged("gnome-ext", "Update available: Blur my Shell (v47 -> v48)");
         console.push_committed_tagged("brew", "==> Upgrading ripgrep 14.1.0 -> 14.1.1");
         console.push_committed_tagged(
             "rustup",
@@ -356,7 +353,9 @@ pub fn config_for(phase: &str) -> PreviewConfig {
             duration: "6m 42s".into(),
             needs_reboot: true,
             failed: 1,
-            failure_reasons: vec!["Firmware: Connect AC power and try again (battery too low).".into()],
+            failure_reasons: vec![
+                "Firmware: Connect AC power and try again (battery too low).".into(),
+            ],
         },
         "failed" => Phase::Failed {
             title: "All updates failed".into(),
@@ -517,8 +516,9 @@ fn pkg(
         UpdateSource::FlatpakUser | UpdateSource::FlatpakSystem => {
             let mut p = Package::new_dnf(name, "", version, "flathub");
             p.source = UpdateSource::FlatpakUser;
-            p.detail =
-                format!("{version} · flathub · installs org.freedesktop.Platform.GL.nvidia-570-133-07");
+            p.detail = format!(
+                "{version} · flathub · installs org.freedesktop.Platform.GL.nvidia-570-133-07"
+            );
             p
         }
         UpdateSource::GnomeExtensions => {
@@ -536,19 +536,17 @@ fn pkg(
         UpdateSource::Homebrew => {
             Package::new_homebrew(name, Some(old.into()), version, "homebrew/core", false)
         }
-        UpdateSource::Rustup | UpdateSource::Mise => {
-            Package::new_toolchain(
-                source,
-                format!("{}:{name}", source.console_tag()),
-                name,
-                Some(old.into()),
-                version,
-                source.console_tag(),
-                "",
-                None,
-                None,
-            )
-        }
+        UpdateSource::Rustup | UpdateSource::Mise => Package::new_toolchain(
+            source,
+            format!("{}:{name}", source.console_tag()),
+            name,
+            Some(old.into()),
+            version,
+            source.console_tag(),
+            "",
+            None,
+            None,
+        ),
         UpdateSource::Distrobox | UpdateSource::Toolbx => {
             Package::new_container(source, "c0ffee123456", name, old, version, None)
         }
@@ -627,7 +625,10 @@ fn sample_custom_hooks_and_packages() -> (Vec<CustomHook>, Vec<Package>) {
     if let Some(checked) = package_from_checked_hook("hook:0:cargo-tools", &hooks[0], &check_res) {
         pkgs.push(checked);
     }
-    pkgs.push(package_from_unverified_hook("hook:1:dotfiles-sync", &hooks[1]));
+    pkgs.push(package_from_unverified_hook(
+        "hook:1:dotfiles-sync",
+        &hooks[1],
+    ));
     (hooks, pkgs)
 }
 
@@ -878,7 +879,9 @@ fn sample_native_packages() -> Vec<Package> {
             severity: Some("Important".into()),
             cves: vec!["CVE-2026-2401".into()],
             bugzillas: vec!["RHBZ#2458001".into()],
-            description: Some("Fixes TLS 1.3 buffer over-read when decoding session tickets.".into()),
+            description: Some(
+                "Fixes TLS 1.3 buffer over-read when decoding session tickets.".into(),
+            ),
         });
     }
     pkgs
@@ -962,7 +965,11 @@ mod tests {
         }
 
         match super::state_for("idle-warning").phase {
-            Phase::Idle(IdleScreen::Warning { title, detail, checked_at }) => {
+            Phase::Idle(IdleScreen::Warning {
+                title,
+                detail,
+                checked_at,
+            }) => {
                 assert_eq!(title, "Could not check all sources");
                 assert!(detail.contains("dnf check-update failed"));
                 assert_eq!(checked_at.as_deref(), Some("just now"));
@@ -988,7 +995,9 @@ mod tests {
                 assert!(packages_so_far
                     .iter()
                     .any(|p| p.source == UpdateSource::GnomeExtensions));
-                assert!(packages_so_far.iter().any(|p| p.source == UpdateSource::Homebrew));
+                assert!(packages_so_far
+                    .iter()
+                    .any(|p| p.source == UpdateSource::Homebrew));
                 assert_eq!(checked_sources, vec![UpdateSource::Dnf]);
                 assert!(soft_errors.is_empty());
             }
@@ -1056,7 +1065,9 @@ mod tests {
                 assert!(!needs_reboot);
                 assert!(failure_reasons.is_empty());
                 assert!(!packages.is_empty());
-                assert!(packages.iter().all(|p| p.status == PackageStatus::Completed));
+                assert!(packages
+                    .iter()
+                    .all(|p| p.status == PackageStatus::Completed));
             }
             other => panic!("expected clean Done, got {other:?}"),
         }
@@ -1073,7 +1084,9 @@ mod tests {
                 assert!(needs_reboot);
                 assert!(failure_reasons.is_empty());
                 assert_eq!(packages.len(), 8);
-                assert!(packages.iter().all(|p| p.status == PackageStatus::Completed));
+                assert!(packages
+                    .iter()
+                    .all(|p| p.status == PackageStatus::Completed));
             }
             other => panic!("expected Done (reboot), got {other:?}"),
         }
@@ -1116,7 +1129,9 @@ mod tests {
 
         let native_cfg = super::config_for("ready-native");
         assert!(native_cfg.enable_native_capabilities);
-        assert!(matches!(&native_cfg.state.phase, Phase::Ready { packages, .. } if packages[0].has_security_advisory()));
+        assert!(
+            matches!(&native_cfg.state.phase, Phase::Ready { packages, .. } if packages[0].has_security_advisory())
+        );
 
         let spark_cfg = super::config_for("running-sparkline");
         assert!(spark_cfg.enable_native_capabilities);
@@ -1150,7 +1165,11 @@ mod tests {
         assert!(done_ostree.ostree_booted);
         assert!(matches!(
             &done_ostree.state.phase,
-            Phase::Done { needs_reboot: true, failed: 0, .. }
+            Phase::Done {
+                needs_reboot: true,
+                failed: 0,
+                ..
+            }
         ));
         let ready_containers = super::config_for("ready-containers");
         assert!(!ready_containers.ostree_booted);
@@ -1171,9 +1190,15 @@ mod tests {
                     && packages.iter().any(|p| p.source == UpdateSource::Mise)
         ));
         let idle_cleanup = super::config_for("idle-cleanup");
-        assert_eq!(idle_cleanup.sample_cleanup.as_ref().map(|p| p.len()), Some(3));
+        assert_eq!(
+            idle_cleanup.sample_cleanup.as_ref().map(|p| p.len()),
+            Some(3)
+        );
         let done_cleanup = super::config_for("done-cleanup");
-        assert_eq!(done_cleanup.sample_cleanup.as_ref().map(|p| p.len()), Some(3));
+        assert_eq!(
+            done_cleanup.sample_cleanup.as_ref().map(|p| p.len()),
+            Some(3)
+        );
         let ready_hooks = super::config_for("ready-hooks");
         assert_eq!(ready_hooks.sample_custom_hooks.len(), 2);
         assert!(matches!(

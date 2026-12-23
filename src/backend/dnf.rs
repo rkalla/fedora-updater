@@ -388,7 +388,10 @@ pub fn strip_to_package_name(nevra: &str) -> String {
         if epoch.chars().all(|c| c.is_ascii_digit()) {
             s = rest.to_string();
         } else if let Some((prefix, _)) = epoch.rsplit_once('-') {
-            if epoch[prefix.len() + 1..].chars().all(|c| c.is_ascii_digit()) {
+            if epoch[prefix.len() + 1..]
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            {
                 s = format!("{prefix}-{rest}");
             }
         }
@@ -769,10 +772,14 @@ Total size of inbound packages is 211 MiB.
         assert_eq!(cleanup.stage_total, Some(8));
         assert_eq!(cleanup.progress, Some(1.0));
 
-        let scriptlet =
-            parse_progress_line("[7/8] Running scriptlet: kernel-core-0:7.1.12-200.fc44.x86_64 100%");
+        let scriptlet = parse_progress_line(
+            "[7/8] Running scriptlet: kernel-core-0:7.1.12-200.fc44.x86_64 100%",
+        );
         assert_eq!(scriptlet.package_name, None);
-        assert_eq!(scriptlet.phase_label.as_deref(), Some("Running transaction"));
+        assert_eq!(
+            scriptlet.phase_label.as_deref(),
+            Some("Running transaction")
+        );
         assert_eq!(scriptlet.status, None);
         assert_eq!(scriptlet.stage_current, Some(7));
         assert_eq!(scriptlet.stage_total, Some(8));
