@@ -15,30 +15,30 @@ Guidance for coding agents working in this repository.
 Single multi-call Rust binary (`fedora-updater` GNOME/GTK4/Libadwaita GUI and `fedora-updater --helper` pkexec fallback helper) backed by the `fedora_updater` library crate (`src/lib.rs`).
 
 - **State, telemetry & presentation (pure/testable):**
-  - `src/model.rs` — domain types, update items, history, metrics.
-  - `src/state.rs` — pure state machine (`AppState`, `Event`, `Phase`, `reduce`).
+  - `src/model.rs` — domain types, `ApplyRequest` / `ApplyScope`, update items, history, metrics.
+  - `src/state.rs` — pure state machine (`AppState`, `Event`, `Phase`, fail-closed `reduce`).
   - `src/presenter.rs` — view-model projection from `AppState` to UI state.
   - `src/console.rs` — streaming console output buffer and deltas.
   - `src/run_log.rs` — bounded run-history telemetry and retention (`$XDG_STATE_HOME/fedora-updater/runs.jsonl`).
 - **Execution & backends:**
   - `src/orchestrator/` — check/apply/history/cleanup workflow submodules (`mod.rs`, `apply.rs`, `check.rs`, `config.rs`, `lifecycle.rs`, `runtime.rs`, `tests.rs`; `OrchestratorRuntime`).
   - `src/release_upgrade.rs` — Fedora release-upgrade flow.
-  - `src/backend/` — per-source backends declared in `src/backend/mod.rs` (native D-Bus/library clients and CLI parsers: `dnf_dbus.rs` / `dnf.rs`, Atomic `rpm_ostree.rs`, `flatpak.rs` via runtime `dlopen` of `libflatpak.so.0`, `fwupd_dbus.rs` / `fwupd.rs`, `logind.rs` live shutdown-inhibitor monitoring, `gnome_extensions.rs`, `brew.rs`, `rustup.rs`, `mise.rs`, opt-in `containers.rs` / `hooks.rs`, and `cleanup.rs`).
-- **Privilege boundary:**
-  - `src/helper_protocol.rs` — wire protocol and strict hardcoded command allowlist (`HelperCommand::argv()`).
-  - `src/helper_mode.rs` — `--helper` entrypoint executed under `pkexec`.
-  - `src/privilege/` — `session.rs` / `pool.rs` managing helper sessions.
+  - `src/backend/` — per-source backends declared in `src/backend/mod.rs` (`dnf_dbus.rs` / `dnf.rs`, Atomic `rpm_ostree.rs`, `flatpak.rs` via runtime `dlopen` of `libflatpak.so.0`, `fwupd_dbus.rs` / `fwupd.rs`, `logind.rs` live shutdown-inhibitor monitoring, `gnome_extensions.rs`, `brew.rs`, `rustup.rs`, `mise.rs`, opt-in `containers.rs` / `hooks.rs`, and `cleanup.rs`).
+- **Privilege boundary (`SECURITY.md`):**
+  - `src/helper_protocol.rs` — wire protocol (`__LINE__ ` / `__DRAW__ ` framing) and strict hardcoded command allowlist (`HelperCommand::argv()`).
+  - `src/helper_mode.rs` — `--helper` entrypoint executed under `pkexec` (`env_clear()`, minimal fixed env, `stdin`-EOF process-group cancellation).
+  - `src/privilege/` — `mod.rs` / `session.rs` / `pool.rs` managing helper sessions (preferring root-owned `/usr/bin/fedora-updater --helper` under `pkexec`; `FEDORA_UPDATER_HELPER` restricted strictly to non-`pkexec` direct sessions).
 - **GTK4 / Libadwaita UI:**
-  - `src/ui/` — GTK4/Libadwaita UI modules declared in `src/ui/mod.rs`, driven by `window.blp`, `window.rs`, `prefs.rs` XDG JSON persistence, and `preview.rs` offline preview presets.
+  - `src/ui/` — GTK4/Libadwaita UI modules declared in `src/ui/mod.rs`, driven by `window.blp`, `window/` controller submodules (`mod.rs`, `widgets.rs`, `dispatch.rs`, `render.rs`, `monitors.rs`, `tests.rs`), `prefs.rs` XDG JSON persistence, and `preview.rs` offline preview presets.
   - `src/style.css` — Libadwaita stylesheet.
 - **Repo skills:** `.agents/skills/release/SKILL.md` — progressive-disclosure runbook for version bumps, RPM/tarball packaging, and `v*` release tags.
 
 ## Non-Negotiable Invariants
 
 1. **Zero-password D-Bus checks & history:** `dnf5daemon-server` sessions in `src/backend/dnf_dbus.rs` must call `SessionManager.open_session` with an empty option map (`{}`) so `org.rpm.dnf.v0.base.Config.override` (`auth_admin`) never triggers a Polkit prompt during discovery or history queries.
-2. **Strict `--helper` allowlist & unprivileged user-space boundary:** `HelperCommand::argv()` in `src/helper_protocol.rs` must permit only fixed, hardcoded `/usr/bin/dnf` and `/usr/bin/fwupdmgr` argument lists, with zero environment-variable overrides in `--helper` mode. Native privileged actions run via Polkit-authorized system D-Bus services (`dnf5daemon-server`, `fwupd`, `systemd-logind`); `rpm-ostree`, Flatpak, GNOME Extensions, Homebrew, `rustup`, `mise`, rootless containers (`distrobox`, `toolbx`), and Custom User Hooks (`sh -c`) must execute strictly as the unprivileged user and **never** route through `--helper` or `pkexec`.
+2. **Strict `--helper` isolation, fail-closed CLI fallback & unprivileged user-space boundary:** `HelperCommand::argv()` in `src/helper_protocol.rs` must permit only fixed, hardcoded `/usr/bin/dnf` and `/usr/bin/fwupdmgr` argument lists, with `env_clear()`, framed output, zero environment overrides inside `--helper`, and fail-closed refusal of partial selections or `DownloadOnly`/`OfflineOnReboot` escalation on CLI fallback (`SECURITY.md`). `rpm-ostree`, Flatpak, GNOME Extensions, Homebrew, `rustup`, `mise`, rootless containers (`distrobox`, `toolbx`), and Custom User Hooks (`sh -c`) must execute strictly as the unprivileged user and **never** route through `--helper` or `pkexec`.
 3. **Single portable binary, lean runtime & XDG persistence:** Do not add `tokio` to `Cargo.toml` (use GLib/GTK main-loop channels, `async-channel`, blocking OS threads, and `zbus` blocking proxies). Keep UI preferences in `$XDG_CONFIG_HOME/fedora-updater/ui.json` and bounded run history in `$XDG_STATE_HOME/fedora-updater/runs.jsonl` (no GSettings schemas). Keep `libflatpak.so.0` dynamically loaded at runtime.
-4. **Offline deterministic tests:** `cargo test` must remain 100% offline using `tests/fixtures/` and test harnesses. Annotate any live-host D-Bus/DNF test with `#[ignore]`.
+4. **Offline deterministic tests:** `cargo test` must remain 100% offline using `tests/fixtures/` and test harnesses. Annotate any live-host D-Bus/DNF/libflatpak-ABI test with `#[ignore]`.
 5. **80/20 developer toolchain vs. Custom Hook boundary:** Built-in developer toolchain backends require an isolated, unprivileged manager with a fast, read-only check query producing exact per-item `old -> new` diffs and selective apply (`rustup`, `mise`). Everything else (`uv`, `pipx`, `cargo-update`, `npm -g`, `nvm`/`fnm`, `pyenv`, `sdkman`, `conda`, etc.) belongs in opt-in, strictly unprivileged `CustomHook` entries (assisted by static `HOOK_TEMPLATES` form presets in Preferences) rather than hardcoded CLI output parsers or DSLs.
 
 ## Verification

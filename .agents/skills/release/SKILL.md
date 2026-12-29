@@ -2,7 +2,7 @@
 name: release
 description: >-
   Cut and verify a tagged Fedora Updater release (Cargo.toml version sync,
-  4-gate verification, RPM and portable tarball packaging via
+  5-gate verification including rustfmt, RPM and portable tarball packaging via
   scripts/package-release.sh, and v* tag GitHub Actions release verification).
 ---
 
@@ -13,9 +13,10 @@ tarball artifacts, or pushing a `v*` release tag.
 
 ## 1. Pre-Release Verification
 
-1. Update `version = "X.Y.Z"` in `Cargo.toml` (and sync `Cargo.lock` via `cargo check` / `./build`).
-2. Run the full verification gate (requires `gtk4-devel`, `libadwaita-devel`, and `blueprint-compiler` on Fedora, or verify in CI container `fedora:latest`):
+1. Update `version = "X.Y.Z"` in `Cargo.toml` (and `Version:` in `packaging/fedora-updater.spec` if kept in sync, plus `Cargo.lock` via `cargo check` / `./build`).
+2. Run all five verification gates (requires `gtk4-devel`, `libadwaita-devel`, and `blueprint-compiler` on Fedora, or verify in CI container `fedora:latest` / `fedora:44`):
    ```bash
+   cargo fmt --all -- --check
    cargo test
    ./scripts/test-ui-headless.sh
    cargo clippy --all-targets -- -D warnings
