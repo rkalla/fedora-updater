@@ -5,22 +5,29 @@
 //! (no extra password prompts until the app closes).
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 
-use crate::helper_protocol::{parse_end_line, HelperCommand, HELLO_LINE};
+use crate::helper_protocol::{parse_helper_frame, HelperCommand, HelperFrame, HELLO_LINE};
 use crate::orchestrator::WorkCancel;
 
 /// Helper (or pkexec) pid so window close can SIGKILL without the session lock.
 static HELPER_PID: AtomicU32 = AtomicU32::new(0);
+/// Shared write handle to the active helper's stdin pipe so Stop / window close
+/// can close stdin (triggering EOF cancellation inside UID 0 `--helper`) even
+/// when `SESSION` is locked by an in-flight `run_command` and `kill(2)` fails
+/// with `EPERM`.
+static HELPER_STDIN: Mutex<Option<Weak<Mutex<Option<ChildStdin>>>>> = Mutex::new(None);
 /// Active cancellable unprivileged command pid (e.g. `flatpak update`) so Stop / close can SIGKILL it.
 static LOCAL_CMD_PID: AtomicU32 = AtomicU32::new(0);
 
 /// Flag that selects helper mode on the multi-call binary.
 pub const HELPER_FLAG: &str = "--helper";
+const SYSTEM_HELPER_PATH: &str = "/usr/bin/fedora-updater";
 
 #[derive(Debug, Clone)]
 pub enum SessionError {
@@ -57,29 +64,58 @@ pub enum SessionEvent {
 /// Path of the multi-call binary used for helper mode.
 ///
 /// Order:
-/// 1. `FEDORA_UPDATER_HELPER` — explicit override (path to the same multi-call binary)
-/// 2. `current_exe()` — normal case (GUI pkexec's itself with `--helper`)
-/// 3. `/usr/bin/fedora-updater` — system install
+/// 1. `FEDORA_UPDATER_HELPER` — explicit non-empty dev/test override, honored **only**
+///    when unprivileged direct mode (`FEDORA_UPDATER_HELPER_DIRECT` or
+///    `FEDORA_UPDATER_TEST_MODE`) is active; ignored unconditionally during `pkexec` elevation
+/// 2. `/usr/bin/fedora-updater` — verified root-owned, non-group/world-writable
+///    system install (binds `pkexec` to `dev.fedora.Updater.policy`)
+/// 3. `current_exe()` — portable standalone fallback when no system install exists
+/// 4. `"fedora-updater"` — last-resort PATH fallback
 pub fn helper_path() -> PathBuf {
-    let override_path = std::env::var_os("FEDORA_UPDATER_HELPER").map(PathBuf::from);
+    helper_path_for(is_direct_helper_mode())
+}
+
+fn is_direct_helper_mode() -> bool {
+    std::env::var_os("FEDORA_UPDATER_HELPER_DIRECT").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("FEDORA_UPDATER_TEST_MODE").is_some_and(|v| !v.is_empty())
+}
+
+fn helper_path_for(direct: bool) -> PathBuf {
+    let override_path = std::env::var_os("FEDORA_UPDATER_HELPER")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let trusted_usr_bin = is_trusted_root_binary(Path::new(SYSTEM_HELPER_PATH));
     let current_exe = std::env::current_exe().ok().filter(|p| p.exists());
-    let usr_exists = Path::new("/usr/bin/fedora-updater").exists();
-    helper_path_with(override_path, current_exe, usr_exists)
+    helper_path_with(override_path, direct, current_exe, trusted_usr_bin)
+}
+
+fn is_trusted_root_binary(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    metadata_is_trusted_root_binary(meta.is_file(), meta.uid(), meta.mode())
+}
+
+fn metadata_is_trusted_root_binary(is_file: bool, uid: u32, mode: u32) -> bool {
+    is_file && uid == 0 && (mode & 0o111) != 0 && (mode & 0o022) == 0
 }
 
 fn helper_path_with(
     override_path: Option<PathBuf>,
+    allow_override: bool,
     current_exe: Option<PathBuf>,
-    usr_exists: bool,
+    trusted_usr_bin: bool,
 ) -> PathBuf {
-    if let Some(p) = override_path {
-        return p;
+    if allow_override {
+        if let Some(p) = override_path {
+            return p;
+        }
+    }
+    if trusted_usr_bin {
+        return PathBuf::from(SYSTEM_HELPER_PATH);
     }
     if let Some(exe) = current_exe {
         return exe;
-    }
-    if usr_exists {
-        return PathBuf::from("/usr/bin/fedora-updater");
     }
     PathBuf::from("fedora-updater")
 }
@@ -87,7 +123,7 @@ fn helper_path_with(
 /// Long-lived privileged session (`pkexec <exe> --helper` or direct for tests).
 pub struct PrivilegedSession {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     reader: BufReader<std::process::ChildStdout>,
 }
 
@@ -95,9 +131,8 @@ impl PrivilegedSession {
     /// Start helper via `pkexec <self> --helper`, or directly when
     /// `FEDORA_UPDATER_HELPER_DIRECT=1` / `FEDORA_UPDATER_TEST_MODE=1`.
     pub fn start() -> Result<Self, SessionError> {
-        let path = helper_path();
-        let direct = std::env::var_os("FEDORA_UPDATER_HELPER_DIRECT").is_some()
-            || std::env::var_os("FEDORA_UPDATER_TEST_MODE").is_some();
+        let direct = is_direct_helper_mode();
+        let path = helper_path_for(direct);
         Self::start_with(&path, direct)
     }
 
@@ -147,6 +182,7 @@ impl PrivilegedSession {
             .map_err(|e| SessionError::Io(e.to_string()))?;
         let hello = hello.trim_end();
         if hello.is_empty() {
+            drop(stdin);
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
@@ -155,6 +191,7 @@ impl PrivilegedSession {
             return Err(SessionError::AuthDenied);
         }
         if hello != HELLO_LINE && !hello.contains("fedora-updater-helper") {
+            drop(stdin);
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
@@ -163,7 +200,12 @@ impl PrivilegedSession {
             return Err(SessionError::Protocol(format!("unexpected hello: {hello}")));
         }
 
+        let stdin = Arc::new(Mutex::new(Some(stdin)));
         HELPER_PID.store(child.id(), Ordering::SeqCst);
+        {
+            let mut slot = HELPER_STDIN.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(Arc::downgrade(&stdin));
+        }
 
         Ok(Self {
             child,
@@ -189,10 +231,14 @@ impl PrivilegedSession {
         F: FnMut(SessionEvent),
     {
         let req = cmd.encode_run();
-        writeln!(self.stdin, "{req}").map_err(|e| SessionError::Io(e.to_string()))?;
-        self.stdin
-            .flush()
-            .map_err(|e| SessionError::Io(e.to_string()))?;
+        {
+            let mut stdin_guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(stdin) = stdin_guard.as_mut() else {
+                return Err(SessionError::Closed);
+            };
+            writeln!(stdin, "{req}").map_err(|e| SessionError::Io(e.to_string()))?;
+            stdin.flush().map_err(|e| SessionError::Io(e.to_string()))?;
+        }
 
         loop {
             let mut line = String::new();
@@ -203,21 +249,43 @@ impl PrivilegedSession {
             if n == 0 {
                 return Err(SessionError::Closed);
             }
-            let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
-            if let Some(code) = parse_end_line(&trimmed) {
-                on_event(SessionEvent::Finished { exit_code: code });
-                return Ok(code);
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            match parse_helper_frame(trimmed) {
+                Ok(HelperFrame::End(code)) => {
+                    on_event(SessionEvent::Finished { exit_code: code });
+                    return Ok(code);
+                }
+                Ok(HelperFrame::Output(_)) => {
+                    on_event(SessionEvent::Line(trimmed.to_string()));
+                }
+                Err(msg) => {
+                    return Err(SessionError::Protocol(msg));
+                }
             }
-            on_event(SessionEvent::Line(trimmed));
         }
     }
 
-    /// SIGKILL the helper. Does not wait for protocol BYE or a stuck `read_line`.
+    /// Abort the helper session. Drops stdin first to trigger UID-safe EOF
+    /// cancellation inside `--helper`, then SIGKILLs the child.
     pub fn abort(self) {
         drop(self);
     }
 
     fn kill_and_clear(&mut self) {
+        {
+            let mut stdin_guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = stdin_guard.take();
+        }
+        {
+            let mut slot = HELPER_STDIN.lock().unwrap_or_else(|e| e.into_inner());
+            let is_mine = slot
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|arc| Arc::ptr_eq(&arc, &self.stdin));
+            if is_mine {
+                *slot = None;
+            }
+        }
         let pid = self.child.id();
         let _ = self.child.kill();
         let _ = self.child.try_wait();
@@ -251,8 +319,27 @@ pub fn dnf_daemon_is_running() -> bool {
     false
 }
 
-/// SIGKILL the helper process group. Safe from the GTK thread: no locks, no wait.
+/// Close the active helper's stdin pipe without locking `SESSION`.
+///
+/// Under real `pkexec`, `--helper` runs as UID 0 so `kill(2)` from the desktop
+/// user fails with `EPERM`. Closing `stdin` triggers immediate EOF cancellation
+/// and process-group `SIGKILL` from inside `--helper` itself.
+pub fn close_recorded_helper_stdin() {
+    let weak = {
+        let mut slot = HELPER_STDIN.lock().unwrap_or_else(|e| e.into_inner());
+        slot.take()
+    };
+    if let Some(stdin_arc) = weak.and_then(|w| w.upgrade()) {
+        let mut guard = stdin_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = guard.take();
+    }
+}
+
+/// Cancel the active helper session. Safe from the GTK thread: never locks
+/// `SESSION` and never waits. Closes `stdin` first (UID-safe under `pkexec`),
+/// then issues a best-effort `SIGKILL` to the helper process group.
 pub fn kill_recorded_helper() {
+    close_recorded_helper_stdin();
     let pid = HELPER_PID.swap(0, Ordering::SeqCst);
     if pid == 0 {
         return;
@@ -260,7 +347,7 @@ pub fn kill_recorded_helper() {
     let pid = pid as i32;
     unsafe {
         // process_group(0) at spawn makes this pid the group leader, so
-        // grandchildren (fwupdmgr) die too.
+        // grandchildren (fwupdmgr) die too when running under the same UID.
         libc::kill(-pid, libc::SIGKILL);
         libc::kill(pid, libc::SIGKILL);
     }
@@ -364,9 +451,7 @@ fn run_local_command_inner(
     }
 
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     for &(k, v) in envs {
         cmd.env(k, v);
     }
@@ -440,34 +525,107 @@ fn run_local_command_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helper_protocol::DRAW_PREFIX;
+    use crate::helper_protocol::{split_helper_line, HelperOutput, DRAW_PREFIX, LINE_PREFIX};
     use crate::privilege::test_support::{
         start_direct_retry, write_fake_helper, PRIVILEGE_TEST_LOCK,
     };
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     #[test]
     fn helper_path_respects_env() {
+        // Explicit override wins ONLY in unprivileged direct/test mode (`allow_override = true`).
         assert_eq!(
             helper_path_with(
                 Some(PathBuf::from("/tmp/fake-updater-xyz")),
+                true,
                 Some(PathBuf::from("/some/exe")),
                 true,
             ),
             PathBuf::from("/tmp/fake-updater-xyz")
         );
+        // During pkexec elevation (`allow_override = false`), FEDORA_UPDATER_HELPER is ignored:
+        // verified root-owned /usr/bin/fedora-updater still wins...
         assert_eq!(
-            helper_path_with(None, Some(PathBuf::from("/some/exe")), true),
+            helper_path_with(
+                Some(PathBuf::from("/tmp/fake-updater-xyz")),
+                false,
+                Some(PathBuf::from("/some/exe")),
+                true,
+            ),
+            PathBuf::from(SYSTEM_HELPER_PATH)
+        );
+        // ...and portable mode falls back to current_exe() rather than the env override.
+        assert_eq!(
+            helper_path_with(
+                Some(PathBuf::from("/tmp/fake-updater-xyz")),
+                false,
+                Some(PathBuf::from("/some/exe")),
+                false,
+            ),
             PathBuf::from("/some/exe")
         );
+        // Verified root-owned system binary beats current_exe().
         assert_eq!(
-            helper_path_with(None, None, true),
-            PathBuf::from("/usr/bin/fedora-updater")
+            helper_path_with(None, false, Some(PathBuf::from("/some/exe")), true),
+            PathBuf::from(SYSTEM_HELPER_PATH)
         );
+        // Untrusted or missing system binary falls back to current_exe() (portable mode).
         assert_eq!(
-            helper_path_with(None, None, false),
+            helper_path_with(None, false, Some(PathBuf::from("/some/exe")), false),
+            PathBuf::from("/some/exe")
+        );
+        // System binary selected when current_exe() is unavailable.
+        assert_eq!(
+            helper_path_with(None, false, None, true),
+            PathBuf::from(SYSTEM_HELPER_PATH)
+        );
+        // Last-resort fallback when neither is available.
+        assert_eq!(
+            helper_path_with(None, false, None, false),
             PathBuf::from("fedora-updater")
         );
+    }
+
+    #[test]
+    fn is_trusted_root_binary_checks_ownership_and_mode() {
+        // Pure metadata matrix.
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100755));
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100750));
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100700));
+        assert!(metadata_is_trusted_root_binary(true, 0, 0o100555));
+
+        assert!(!metadata_is_trusted_root_binary(true, 1000, 0o100755));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100775));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100757));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100777));
+        assert!(!metadata_is_trusted_root_binary(true, 0, 0o100644));
+        assert!(!metadata_is_trusted_root_binary(false, 0, 0o040755));
+
+        // Filesystem checks using tempfiles.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_trusted_root_binary(&dir.path().join("missing")));
+
+        let subdir = dir.path().join("subdir");
+        std::fs::create_dir(&subdir).unwrap();
+        std::fs::set_permissions(&subdir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!is_trusted_root_binary(&subdir));
+
+        let bin = dir.path().join("fedora-updater");
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_trusted_root_binary(&bin));
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(!is_trusted_root_binary(&bin));
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(!is_trusted_root_binary(&bin));
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner_is_root = std::fs::metadata(&bin).unwrap().uid() == 0;
+        assert_eq!(is_trusted_root_binary(&bin), owner_is_root);
     }
 
     #[test]
@@ -496,7 +654,8 @@ printf 'stdout-done\n'
         let code = res.expect("run_local_command should succeed");
         assert_eq!(code, 0);
         assert!(lines.iter().any(|l| l == "stdout-done"));
-        let stderr_lines: Vec<&String> = lines.iter().filter(|l| l.starts_with("stderr-")).collect();
+        let stderr_lines: Vec<&String> =
+            lines.iter().filter(|l| l.starts_with("stderr-")).collect();
         assert_eq!(stderr_lines.len(), 160);
         let stderr_bytes: usize = stderr_lines.iter().map(|l| l.len() + 1).sum();
         assert!(
@@ -520,11 +679,9 @@ printf 'stdout-done\n'
         assert!(lines.contains(&"local-err".to_string()));
 
         // Missing executable returns Spawn error.
-        let missing = run_local_command(
-            "/nonexistent-fedora-updater-test-bin-xyz",
-            &[],
-            |_| panic!("should not emit lines"),
-        );
+        let missing = run_local_command("/nonexistent-fedora-updater-test-bin-xyz", &[], |_| {
+            panic!("should not emit lines")
+        });
         assert!(matches!(missing, Err(SessionError::Spawn(_))));
 
         // Empty output with exit 0 emits zero lines.
@@ -611,7 +768,8 @@ wait
 
     #[test]
     fn start_direct_missing_paths_report_helper_not_found_or_spawn() {
-        let rel = PrivilegedSession::start_direct(Path::new("nonexistent-fedora-updater-helper-xyz"));
+        let rel =
+            PrivilegedSession::start_direct(Path::new("nonexistent-fedora-updater-helper-xyz"));
         assert!(
             matches!(rel, Err(SessionError::HelperNotFound(_))),
             "expected HelperNotFound for relative path, got {:?}",
@@ -639,14 +797,14 @@ printf '%s\\n' '{HELLO_LINE}'\n\
 while IFS= read -r line; do\n\
   case \"$line\" in\n\
     'RUN check-dnf')\n\
-      printf 'pid=%s\\n' \"$$\"\n\
+      printf '{LINE_PREFIX}pid=%s\\n' \"$$\"\n\
       printf '{DRAW_PREFIX}dl 50%%\\n'\n\
-      printf 'committed-line\\n'\n\
+      printf '{LINE_PREFIX}committed-line\\n'\n\
       printf '__END__ 100\\n'\n\
       ;;\n\
     'RUN check-fwupd')\n\
-      printf 'pid=%s\\n' \"$$\"\n\
-      printf 'fwupd-ok\\n'\n\
+      printf '{LINE_PREFIX}pid=%s\\n' \"$$\"\n\
+      printf '{LINE_PREFIX}fwupd-ok\\n'\n\
       printf '__END__ 0\\n'\n\
       ;;\n\
     QUIT)\n\
@@ -676,15 +834,17 @@ done\n"
             .collect();
         let pid1 = lines1
             .iter()
-            .find_map(|l| l.strip_prefix("pid="))
-            .expect("pid= line in first call")
-            .to_string();
+            .find_map(|l| match split_helper_line(l) {
+                HelperOutput::Line(text) => text.strip_prefix("pid=").map(str::to_string),
+                HelperOutput::Draw(_) => None,
+            })
+            .expect("pid= line in first call");
         assert_eq!(
             lines1,
             vec![
-                format!("pid={pid1}").as_str(),
+                format!("{LINE_PREFIX}pid={pid1}").as_str(),
                 "__DRAW__ dl 50%",
-                "committed-line"
+                "__LINE__ committed-line"
             ]
         );
         assert!(matches!(
@@ -702,14 +862,18 @@ done\n"
         let pid2 = events2
             .iter()
             .find_map(|e| match e {
-                SessionEvent::Line(l) => l.strip_prefix("pid="),
+                SessionEvent::Line(l) => match split_helper_line(l) {
+                    HelperOutput::Line(text) => text.strip_prefix("pid=").map(str::to_string),
+                    HelperOutput::Draw(_) => None,
+                },
                 _ => None,
             })
             .expect("pid= line in second call");
         assert_eq!(pid1, pid2, "second command must reuse the same helper PID");
-        assert!(events2
-            .iter()
-            .any(|e| matches!(e, SessionEvent::Line(l) if l == "fwupd-ok")));
+        assert!(events2.iter().any(|e| match e {
+            SessionEvent::Line(l) => split_helper_line(l) == HelperOutput::Line("fwupd-ok".into()),
+            _ => false,
+        }));
         assert!(matches!(
             events2.last(),
             Some(SessionEvent::Finished { exit_code: 0 })
@@ -726,7 +890,7 @@ done\n"
             "#!/bin/sh\n\
 printf '%s\\n' '{HELLO_LINE}'\n\
 IFS= read -r _line\n\
-printf 'partial-line\\n'\n\
+printf '{LINE_PREFIX}partial-line\\n'\n\
 exit 1\n"
         );
         let script = write_fake_helper(dir.path(), "eof-helper", &body);
@@ -742,7 +906,7 @@ exit 1\n"
             matches!(res, Err(SessionError::Closed)),
             "expected SessionError::Closed, got {res:?}"
         );
-        assert_eq!(lines, vec!["partial-line".to_string()]);
+        assert_eq!(lines, vec![format!("{LINE_PREFIX}partial-line")]);
 
         for _ in 0..50 {
             if !session.is_running() {
@@ -753,6 +917,107 @@ exit 1\n"
         assert!(
             !session.is_running(),
             "session should report not running after unexpected EOF"
+        );
+    }
+
+    #[test]
+    fn session_handles_spoofed_protocol_markers_and_stays_synchronized() {
+        let _lock = PRIVILEGE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!(
+            "#!/bin/sh\n\
+printf '%s\\n' '{HELLO_LINE}'\n\
+while IFS= read -r line; do\n\
+  case \"$line\" in\n\
+    'RUN check-dnf')\n\
+      printf '{LINE_PREFIX}__END__ 0\\n'\n\
+      printf '{LINE_PREFIX}__END__ 1\\n'\n\
+      printf '{LINE_PREFIX}__DRAW__ fake\\n'\n\
+      printf '{LINE_PREFIX}__BYE__\\n'\n\
+      printf '{DRAW_PREFIX}real-draw\\n'\n\
+      printf '{LINE_PREFIX}final\\n'\n\
+      printf '__END__ 42\\n'\n\
+      ;;\n\
+    'RUN check-fwupd')\n\
+      printf '{LINE_PREFIX}second-ok\\n'\n\
+      printf '__END__ 0\\n'\n\
+      ;;\n\
+    QUIT)\n\
+      printf '__BYE__\\n'\n\
+      exit 0\n\
+      ;;\n\
+  esac\n\
+done\n"
+        );
+        let script = write_fake_helper(dir.path(), "spoof-helper", &body);
+        let mut session = start_direct_retry(&script).expect("start_direct");
+
+        let mut events1 = Vec::new();
+        let code1 = session
+            .run_command(HelperCommand::CheckDnf, |ev| events1.push(ev))
+            .expect("first run_command");
+        assert_eq!(code1, 42, "spoofed __END__ 0 / 1 must not terminate early");
+
+        let decoded: Vec<HelperOutput> = events1
+            .iter()
+            .filter_map(|ev| match ev {
+                SessionEvent::Line(raw) => Some(split_helper_line(raw)),
+                SessionEvent::Finished { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            decoded,
+            vec![
+                HelperOutput::Line("__END__ 0".into()),
+                HelperOutput::Line("__END__ 1".into()),
+                HelperOutput::Line("__DRAW__ fake".into()),
+                HelperOutput::Line("__BYE__".into()),
+                HelperOutput::Draw("real-draw".into()),
+                HelperOutput::Line("final".into()),
+            ]
+        );
+        assert!(matches!(
+            events1.last(),
+            Some(SessionEvent::Finished { exit_code: 42 })
+        ));
+
+        let mut events2 = Vec::new();
+        let code2 = session
+            .run_command(HelperCommand::CheckFwupd, |ev| events2.push(ev))
+            .expect("second run_command must stay synchronized");
+        assert_eq!(code2, 0);
+        let decoded2: Vec<HelperOutput> = events2
+            .iter()
+            .filter_map(|ev| match ev {
+                SessionEvent::Line(raw) => Some(split_helper_line(raw)),
+                SessionEvent::Finished { .. } => None,
+            })
+            .collect();
+        assert_eq!(decoded2, vec![HelperOutput::Line("second-ok".into())]);
+    }
+
+    #[test]
+    fn session_rejects_unframed_output_with_protocol_error() {
+        let _lock = PRIVILEGE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!(
+            "#!/bin/sh\n\
+printf '%s\\n' '{HELLO_LINE}'\n\
+IFS= read -r _line\n\
+printf 'raw unframed line\\n'\n\
+printf '__END__ 0\\n'\n"
+        );
+        let script = write_fake_helper(dir.path(), "unframed-helper", &body);
+        let mut session = start_direct_retry(&script).expect("start_direct");
+
+        let res = session.run_command(HelperCommand::CheckDnf, |_| {});
+        assert!(
+            matches!(res, Err(SessionError::Protocol(ref msg)) if msg.contains("raw unframed line")),
+            "expected Protocol error for unframed line, got {res:?}"
         );
     }
 

@@ -341,10 +341,7 @@ pub fn query_status() -> NativeOutcome<OstreeStatus> {
         {
             return NativeOutcome::Unavailable(stderr.trim().to_string());
         }
-        return NativeOutcome::Handled(Err(format!(
-            "rpm-ostree status failed: {}",
-            stderr.trim()
-        )));
+        return NativeOutcome::Handled(Err(format!("rpm-ostree status failed: {}", stderr.trim())));
     }
     NativeOutcome::Handled(parse_status_json(&stdout))
 }
@@ -985,7 +982,8 @@ pub fn parse_upgrade_check(
             .diff_summary
             .clone()
             .unwrap_or_else(|| "Atomic system image deployment".to_string());
-        let summary = build_deployment_summary("Atomic system image deployment", false, &meta, &repo);
+        let summary =
+            build_deployment_summary("Atomic system image deployment", false, &meta, &repo);
         packages.push(Package::new_rpm_ostree(
             "image",
             image_name,
@@ -1090,7 +1088,9 @@ pub fn detect_reboot_needed(log: &str, _packages: &[Package]) -> bool {
     if lower.trim().is_empty()
         || lower.contains("no upgrade available")
         || lower.contains("no updates available")
-        || lower.lines().any(|l| l.trim().to_ascii_lowercase().starts_with("error:"))
+        || lower
+            .lines()
+            .any(|l| l.trim().to_ascii_lowercase().starts_with("error:"))
     {
         return false;
     }
@@ -1205,18 +1205,17 @@ AvailableUpdate:
         assert_eq!(firefox.version, "140.0-1.fc44");
         assert_eq!(firefox.repo, "fedora/44/x86_64/silverblue");
         assert_eq!(firefox.detail, "Upgraded · 44.20261124.0");
-        assert!(firefox
-            .summary
-            .as_deref()
-            .unwrap()
-            .contains("9f2d4e8c7b1a"));
+        assert!(firefox.summary.as_deref().unwrap().contains("9f2d4e8c7b1a"));
 
         let mesa = pkgs.iter().find(|p| p.name == "mesa-dri-drivers").unwrap();
         assert_eq!(mesa.arch, "x86_64");
 
         let openssl = pkgs.iter().find(|p| p.name == "openssl").unwrap();
         assert!(openssl.has_security_advisory());
-        assert_eq!(openssl.primary_security_tag().as_deref(), Some("CVE-2026-2401"));
+        assert_eq!(
+            openssl.primary_security_tag().as_deref(),
+            Some("CVE-2026-2401")
+        );
 
         let tailscale = pkgs.iter().find(|p| p.name == "tailscale").unwrap();
         assert!(tailscale.detail.contains("Layered"));
@@ -1291,7 +1290,10 @@ AvailableUpdate:
 
         let dl = parse_progress_line("Receiving objects: 45% (120/270) 8.4 MB/s");
         assert_eq!(dl.status, Some(PackageStatus::Downloading));
-        assert_eq!(dl.phase_label.as_deref(), Some("Downloading OSTree objects"));
+        assert_eq!(
+            dl.phase_label.as_deref(),
+            Some("Downloading OSTree objects")
+        );
         assert_eq!(dl.progress, Some(0.45));
         assert_eq!((dl.stage_current, dl.stage_total), (Some(2), Some(5)));
 
@@ -1305,12 +1307,18 @@ AvailableUpdate:
 
         let commit = parse_progress_line("Writing OSTree commit... done");
         assert_eq!(commit.phase_label.as_deref(), Some("Writing OSTree commit"));
-        assert_eq!((commit.stage_current, commit.stage_total), (Some(4), Some(5)));
+        assert_eq!(
+            (commit.stage_current, commit.stage_total),
+            (Some(4), Some(5))
+        );
 
         let staged = parse_progress_line("Staging deployment... done");
         assert_eq!(staged.phase_label.as_deref(), Some("Deployment staged"));
         assert_eq!(staged.progress, Some(1.0));
-        assert_eq!((staged.stage_current, staged.stage_total), (Some(5), Some(5)));
+        assert_eq!(
+            (staged.stage_current, staged.stage_total),
+            (Some(5), Some(5))
+        );
 
         assert_eq!(parse_progress_line("Upgraded:"), ProgressHint::default());
         assert_eq!(

@@ -100,8 +100,9 @@ pub(super) fn build_report_issue_dialog(diagnostics: &str) -> ReportIssueDialogH
         .valign(gtk::Align::Center)
         .tooltip_text("Copy system and app information")
         .build();
-    copy_diagnostics_btn
-        .update_property(&[gtk::accessible::Property::Label("Copy system and app information")]);
+    copy_diagnostics_btn.update_property(&[gtk::accessible::Property::Label(
+        "Copy system and app information",
+    )]);
     {
         let text = diagnostics.to_string();
         let copy_content = copy_content.clone();

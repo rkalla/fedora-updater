@@ -187,7 +187,10 @@ mod tests {
         assert_eq!(console.len(), 0);
         assert_eq!(console.last_line(), "");
         assert_eq!(console.full_text(), "");
-        assert_eq!(console.push_committed_tagged("dnf", "done"), ConsoleDelta::Appended);
+        assert_eq!(
+            console.push_committed_tagged("dnf", "done"),
+            ConsoleDelta::Appended
+        );
         assert_eq!(console.last_line(), "[dnf] done");
     }
 
@@ -208,7 +211,10 @@ mod tests {
 
         let mut one = ConsoleBuffer::new(1);
         assert_eq!(one.push_live_tagged("dnf", "10%"), ConsoleDelta::Appended);
-        assert_eq!(one.push_live_tagged("dnf", "50%"), ConsoleDelta::ReplacedLast);
+        assert_eq!(
+            one.push_live_tagged("dnf", "50%"),
+            ConsoleDelta::ReplacedLast
+        );
         assert_eq!(one.len(), 1);
         assert_eq!(one.full_text(), "[dnf] 50%");
 
@@ -231,7 +237,10 @@ mod tests {
             one.push_live_tagged("dnf", "downloading"),
             ConsoleDelta::TrimmedAndAppended
         );
-        assert_eq!(one.push("manual separator"), ConsoleDelta::TrimmedAndAppended);
+        assert_eq!(
+            one.push("manual separator"),
+            ConsoleDelta::TrimmedAndAppended
+        );
         assert_eq!(one.len(), 1);
         assert_eq!(one.full_text(), "manual separator");
         assert_eq!(

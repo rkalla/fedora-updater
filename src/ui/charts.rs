@@ -123,9 +123,7 @@ impl SparklineBuffer {
         if width <= 0.0 || height <= 0.0 {
             return Vec::new();
         }
-        let pad = padding
-            .max(0.0)
-            .min(((height - 1.0).max(0.0)) / 2.0);
+        let pad = padding.max(0.0).min(((height - 1.0).max(0.0)) / 2.0);
         let usable_h = (height - 2.0 * pad).max(1.0);
         let baseline_y = pad + usable_h;
         let peak = self.peak();
@@ -339,7 +337,13 @@ fn draw_ring(
         );
         cr.set_line_width(RING_STROKE_WIDTH);
         cr.set_line_cap(gtk::cairo::LineCap::Round);
-        cr.arc(geom.cx, geom.cy, geom.radius, geom.start_angle, geom.end_angle);
+        cr.arc(
+            geom.cx,
+            geom.cy,
+            geom.radius,
+            geom.start_angle,
+            geom.end_angle,
+        );
         let _ = cr.stroke();
     }
 }
@@ -468,12 +472,7 @@ impl ThroughputSparkline {
     }
 }
 
-fn draw_sparkline(
-    cr: &gtk::cairo::Context,
-    width: i32,
-    height: i32,
-    buffer: &SparklineBuffer,
-) {
+fn draw_sparkline(cr: &gtk::cairo::Context, width: i32, height: i32, buffer: &SparklineBuffer) {
     if buffer.is_empty() || width <= 0 || height <= 0 {
         return;
     }
@@ -625,6 +624,9 @@ mod tests {
         assert_eq!(format_throughput(512.0), "512 B/s");
         assert_eq!(format_throughput(512.0 * 1024.0), "512 KB/s");
         assert_eq!(format_throughput(24.8 * 1024.0 * 1024.0), "24.8 MB/s");
-        assert_eq!(format_throughput(1.5 * 1024.0 * 1024.0 * 1024.0), "1.5 GB/s");
+        assert_eq!(
+            format_throughput(1.5 * 1024.0 * 1024.0 * 1024.0),
+            "1.5 GB/s"
+        );
     }
 }

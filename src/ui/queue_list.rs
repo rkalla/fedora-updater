@@ -65,7 +65,12 @@ pub fn extension_micro_tag(extensions: &[String]) -> Option<String> {
 /// `detail` (without trailing `installs ...`) or `version · repo` — never appending
 /// a redundant `· System` / `· Apps` / `· Firmware` suffix.
 pub fn queue_row_subtitle(package: &Package) -> String {
-    if let Some(old) = package.old_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(old) = package
+        .old_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return format!("{old} → {}", package.version);
     }
     let clean = package.clean_detail_without_installs();
@@ -145,11 +150,7 @@ pub fn matches_package_query(package: &Package, query: &str) -> bool {
 }
 
 /// Combined sidebar source + search query predicate evaluated by `Gtk.CustomFilter`.
-pub fn matches_package_filter(
-    package: &Package,
-    source_filter: SourceFilter,
-    query: &str,
-) -> bool {
+pub fn matches_package_filter(package: &Package, source_filter: SourceFilter, query: &str) -> bool {
     let source_ok = match source_filter {
         SourceFilter::Security => package.has_security_advisory(),
         other => matches_source_filter(package.source, other),
@@ -342,7 +343,9 @@ impl QueueRowWidgets {
             .active(true)
             .valign(gtk::Align::Center)
             .build();
-        check_btn.update_property(&[gtk::accessible::Property::Label("Select package for update")]);
+        check_btn.update_property(&[gtk::accessible::Property::Label(
+            "Select package for update",
+        )]);
 
         let source_badge = gtk::Label::builder()
             .width_chars(3)
@@ -449,11 +452,11 @@ impl QueueRowWidgets {
         let is_atomic = !pkg.source.supports_selective_apply();
         let show_check = selectable && mode == QueueRowMode::Review;
         self.ignore_check.set(true);
-        self.check_btn.set_active(if is_atomic { true } else { is_selected });
+        self.check_btn
+            .set_active(if is_atomic { true } else { is_selected });
         self.check_btn.set_sensitive(!is_atomic);
-        self.check_btn.set_tooltip_text(
-            is_atomic.then_some("Atomic system updates apply together"),
-        );
+        self.check_btn
+            .set_tooltip_text(is_atomic.then_some("Atomic system updates apply together"));
         self.check_btn.set_visible(show_check);
         self.ignore_check.set(false);
         for cls in UpdateSource::ALL_CSS_CLASSES {
@@ -927,7 +930,12 @@ impl QueueList {
 
     /// Synchronizes `gio::ListStore` in place keyed by `Package::id`, reusing existing
     /// `PackageObject` instances so 100ms progress ticks never reconstruct rows.
-    pub fn sync(&self, packages: &[Package], active_id: Option<&str>, active_progress: Option<f64>) {
+    pub fn sync(
+        &self,
+        packages: &[Package],
+        active_id: Option<&str>,
+        active_progress: Option<f64>,
+    ) {
         let mut any_filter_field_changed = false;
 
         // Fast path: identical IDs in identical order -> in-place property updates only.
@@ -1067,10 +1075,7 @@ impl QueueList {
     }
 
     #[cfg(test)]
-    pub fn build_selectable_row_for_test(
-        pkg: &Package,
-        is_selected: bool,
-    ) -> QueueRowWidgets {
+    pub fn build_selectable_row_for_test(pkg: &Package, is_selected: bool) -> QueueRowWidgets {
         let widgets = QueueRowWidgets::new();
         widgets.paint_package(pkg, QueueRowMode::Review, false, None, is_selected, true);
         widgets

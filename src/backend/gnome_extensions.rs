@@ -183,7 +183,9 @@ fn value_as_u32(val: &Value<'_>) -> Option<u32> {
         Value::I64(n) => u32::try_from(*n).ok(),
         Value::I32(n) => u32::try_from(*n).ok(),
         Value::I16(n) => u32::try_from(*n).ok(),
-        Value::F64(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= f64::from(u32::MAX) => {
+        Value::F64(v)
+            if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= f64::from(u32::MAX) =>
+        {
             Some(*v as u32)
         }
         Value::Str(s) => s.as_str().trim().parse::<u32>().ok(),
@@ -300,10 +302,8 @@ pub fn packages_from_extensions(
             continue;
         }
         let name = entry.name.unwrap_or_default();
-        let current_version = format_installed_version(
-            entry.version.as_deref(),
-            entry.version_name.as_deref(),
-        );
+        let current_version =
+            format_installed_version(entry.version.as_deref(), entry.version_name.as_deref());
         let mut pkg = Package::new_gnome_extension(
             &uuid,
             name,
@@ -353,7 +353,9 @@ pub fn extract_extension_infos(
                 .get("hasUpdate")
                 .and_then(|v| value_as_bool(v))
                 .unwrap_or(false);
-            let version = props.get("version").and_then(|v| value_as_version_string(v));
+            let version = props
+                .get("version")
+                .and_then(|v| value_as_version_string(v));
             let version_name = dict_str(props, "version-name");
             let target_version = props
                 .get("update-version")
@@ -409,7 +411,9 @@ pub fn build_ego_update_request_body(entries: &[GnomeExtensionInfo]) -> Option<S
             payload.insert(uuid.to_string(), serde_json::json!({ "version": ver }));
         }
     }
-    (!payload.is_empty()).then(|| serde_json::to_string(&payload).ok()).flatten()
+    (!payload.is_empty())
+        .then(|| serde_json::to_string(&payload).ok())
+        .flatten()
 }
 
 /// Percent-encode a query parameter value cleanly without external URL dependencies.
@@ -626,7 +630,10 @@ fn query_ego_update_info(
         let stderr = String::from_utf8_lossy(&out.stderr);
         let detail = stderr.trim();
         return Err(if detail.is_empty() {
-            format!("curl exited {:?} querying {EGO_UPDATE_INFO_URL}", out.status.code())
+            format!(
+                "curl exited {:?} querying {EGO_UPDATE_INFO_URL}",
+                out.status.code()
+            )
         } else {
             detail.to_string()
         });
@@ -647,18 +654,17 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
     };
 
     on_line("Checking GNOME Shell extensions for updates…".into());
-    let raw_map: HashMap<String, HashMap<String, OwnedValue>> =
-        match proxy.call("ListExtensions", &()) {
-            Ok(m) => m,
-            Err(e) if is_session_dbus_unavailable(&e) => {
-                return NativeOutcome::Unavailable(e.to_string());
-            }
-            Err(e) => {
-                return NativeOutcome::Handled(Err(format!(
-                    "GNOME Shell ListExtensions failed: {e}"
-                )));
-            }
-        };
+    let raw_map: HashMap<String, HashMap<String, OwnedValue>> = match proxy
+        .call("ListExtensions", &())
+    {
+        Ok(m) => m,
+        Err(e) if is_session_dbus_unavailable(&e) => {
+            return NativeOutcome::Unavailable(e.to_string());
+        }
+        Err(e) => {
+            return NativeOutcome::Handled(Err(format!("GNOME Shell ListExtensions failed: {e}")));
+        }
+    };
 
     let mut entries = extract_extension_infos(&raw_map);
     if !entries
@@ -716,7 +722,10 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
         }
     }
 
-    on_line(format!("{} GNOME Shell extension update(s)", packages.len()));
+    on_line(format!(
+        "{} GNOME Shell extension update(s)",
+        packages.len()
+    ));
     for pkg in &packages {
         let ver = match pkg.old_version.as_deref() {
             Some(old) => format!("{old} → {}", pkg.version),
@@ -963,19 +972,28 @@ mod tests {
     }
 
     #[test]
-    fn interpret_install_reply_and_apply_extensions_with_cover_success_cancel_and_partial_failure() {
-        assert_eq!(interpret_install_reply("a@b", Ok("successful".into())), Ok(()));
+    fn interpret_install_reply_and_apply_extensions_with_cover_success_cancel_and_partial_failure()
+    {
+        assert_eq!(
+            interpret_install_reply("a@b", Ok("successful".into())),
+            Ok(())
+        );
         assert!(interpret_install_reply("a@b", Ok("cancelled".into()))
             .unwrap_err()
             .contains("cancelled"));
         assert!(interpret_install_reply("a@b", Ok("unknown".into()))
             .unwrap_err()
             .contains("Unexpected reply"));
-        assert!(interpret_install_reply("a@b", Err("Download failed".into()))
-            .unwrap_err()
-            .contains("Download failed"));
+        assert!(
+            interpret_install_reply("a@b", Err("Download failed".into()))
+                .unwrap_err()
+                .contains("Download failed")
+        );
 
-        let uuids = vec!["ext-a@example.org".to_string(), "ext-b@example.org".to_string()];
+        let uuids = vec![
+            "ext-a@example.org".to_string(),
+            "ext-b@example.org".to_string(),
+        ];
         let cancel = WorkCancel::new();
         let mut lines = Vec::new();
         let mut hints = Vec::new();
@@ -1097,7 +1115,9 @@ mod tests {
 
         let pkgs = packages_from_extensions(entries);
         assert_eq!(pkgs.len(), 3);
-        assert!(pkgs.iter().any(|p| p.id == "gnome-ext:dash-to-dock@micxgx.gmail.com"));
+        assert!(pkgs
+            .iter()
+            .any(|p| p.id == "gnome-ext:dash-to-dock@micxgx.gmail.com"));
         assert!(pkgs.iter().any(|p| p.id == "gnome-ext:down@example.org"));
     }
 

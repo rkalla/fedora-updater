@@ -123,7 +123,10 @@ impl InspectorViewModel {
                     .to_string(),
             })
         } else if is_container {
-            Some("Container updates check and apply packages inside the container when run.".to_string())
+            Some(
+                "Container updates check and apply packages inside the container when run."
+                    .to_string(),
+            )
         } else if is_hook {
             Some("Custom hooks execute strictly as your desktop user account and never invoke pkexec or administrator privileges.".to_string())
         } else {
@@ -826,7 +829,12 @@ impl PackageInspector {
 }
 
 fn advisory_severity_chip(adv: &PackageAdvisory) -> Option<(&str, &'static str)> {
-    if let Some(sev) = adv.severity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sev) = adv
+        .severity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let lower = sev.to_ascii_lowercase();
         let css = match lower.as_str() {
             "critical" | "important" => "tag-sec",
@@ -968,8 +976,10 @@ mod tests {
         assert_eq!(fw_vm.status_label, Some("Installed"));
         assert!(fw_vm.preflight_warning.is_none());
 
-        fw.preflight_warning =
-            Some("System Firmware requires AC power to install safely. Connect AC power and try again.".into());
+        fw.preflight_warning = Some(
+            "System Firmware requires AC power to install safely. Connect AC power and try again."
+                .into(),
+        );
         let warn_vm = InspectorViewModel::from_package(&fw);
         assert!(warn_vm
             .preflight_warning
@@ -1028,7 +1038,10 @@ mod tests {
         ext.status = PackageStatus::Completed;
         let done_vm = InspectorViewModel::from_package(&ext);
         assert_eq!(done_vm.status_label, Some("Installed"));
-        assert_eq!(done_vm.session_note.as_deref(), Some(GNOME_EXT_RELOGIN_NOTE));
+        assert_eq!(
+            done_vm.session_note.as_deref(),
+            Some(GNOME_EXT_RELOGIN_NOTE)
+        );
 
         let ostree = Package::new_rpm_ostree(
             "upgraded",
@@ -1046,7 +1059,8 @@ mod tests {
         assert_eq!(ostree_vm.source_title, "System (Atomic · rpm-ostree)");
         assert_eq!(ostree_vm.version_display, "25.0.2-1.fc44 → 25.0.4-1.fc44");
         assert!(ostree_vm.needs_reboot);
-        assert_eq!(ostree_vm.reboot_reason.as_deref(),
+        assert_eq!(
+            ostree_vm.reboot_reason.as_deref(),
             Some("Atomic system image updates stage a new deployment that activates on restart.")
         );
 
@@ -1112,7 +1126,8 @@ mod tests {
         assert_eq!(rust_vm.version_display, "1.86.0 → 1.87.0");
         assert!(!rust_vm.needs_reboot);
 
-        let mut hook_pkg = Package::new_dnf("Cargo tools", "user", "available", "custom hook (user)");
+        let mut hook_pkg =
+            Package::new_dnf("Cargo tools", "user", "available", "custom hook (user)");
         hook_pkg.source = UpdateSource::CustomHook;
         hook_pkg.old_version = Some("checked".into());
         hook_pkg.summary = Some("Custom user hook: bat 0.24 -> 0.25".into());

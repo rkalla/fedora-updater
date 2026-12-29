@@ -207,7 +207,10 @@ impl ActivityLogView {
             ("containers", "Containers"),
             ("fwupd", "fwupd"),
         ] {
-            let toggle = libadwaita::Toggle::builder().name(name).label(label).build();
+            let toggle = libadwaita::Toggle::builder()
+                .name(name)
+                .label(label)
+                .build();
             if name == "dnf" {
                 system_toggle = Some(toggle.clone());
             }
@@ -335,15 +338,16 @@ impl ActivityLogView {
             let this = self.clone();
             let console = console.clone();
             let on_counts = on_counts.clone();
-            self.source_toggles.connect_active_name_notify(move |group| {
-                let next = LogSourceFilter::from_name(group.active_name().as_deref());
-                if this.active_filter.get() == next {
-                    return;
-                }
-                this.active_filter.set(next);
-                let (matched, total) = this.sync_full(&console.borrow());
-                on_counts(matched, total);
-            });
+            self.source_toggles
+                .connect_active_name_notify(move |group| {
+                    let next = LogSourceFilter::from_name(group.active_name().as_deref());
+                    if this.active_filter.get() == next {
+                        return;
+                    }
+                    this.active_filter.set(next);
+                    let (matched, total) = this.sync_full(&console.borrow());
+                    on_counts(matched, total);
+                });
         }
 
         {
@@ -398,12 +402,14 @@ impl ActivityLogView {
         } else {
             if total == 0 {
                 self.empty_page.set_title("No activity logged yet");
-                self.empty_page
-                    .set_description(Some("Check or apply updates to capture command output here."));
+                self.empty_page.set_description(Some(
+                    "Check or apply updates to capture command output here.",
+                ));
             } else {
                 self.empty_page.set_title("No matching log lines");
-                self.empty_page
-                    .set_description(Some("Clear the filter toggles or search text to see captured output."));
+                self.empty_page.set_description(Some(
+                    "Clear the filter toggles or search text to see captured output.",
+                ));
             }
             self.content_stack.set_visible_child_name("empty");
         }
@@ -411,7 +417,8 @@ impl ActivityLogView {
 
     pub fn sync_full(&self, console: &ConsoleBuffer) -> (usize, usize) {
         let query = self.query.borrow();
-        let (text, matched, total) = filter_console_lines(console, self.active_filter.get(), &query);
+        let (text, matched, total) =
+            filter_console_lines(console, self.active_filter.get(), &query);
         self.text_view.buffer().set_text(&text);
         self.update_chrome(matched, total);
         (matched, total)
@@ -496,7 +503,10 @@ mod tests {
             parse_log_tag("[flatpak-system] Updating runtime"),
             Some("flatpak-system")
         );
-        assert_eq!(parse_log_tag("[fwupd] Successfully installed"), Some("fwupd"));
+        assert_eq!(
+            parse_log_tag("[fwupd] Successfully installed"),
+            Some("fwupd")
+        );
         assert_eq!(parse_log_tag("[1/4] Installing kernel"), None);
         assert_eq!(parse_log_tag("[] empty"), None);
         assert_eq!(parse_log_tag("plain line"), None);
@@ -511,10 +521,7 @@ mod tests {
         console.push_committed_tagged("dnf", "Complete!");
         console.push_committed_tagged("flatpak-user", "Syncing flathub");
         console.push_committed_tagged("flatpak-system", "Thunderbird ready");
-        console.push_committed_tagged(
-            "gnome-ext",
-            "Updating Blur my Shell (blur-my-shell@aunetx)",
-        );
+        console.push_committed_tagged("gnome-ext", "Updating Blur my Shell (blur-my-shell@aunetx)");
         console.push_committed_tagged("brew", "==> Upgrading ripgrep 14.1.0 -> 14.1.1");
         console.push_committed_tagged(
             "rustup",
@@ -533,7 +540,10 @@ mod tests {
             LogSourceFilter::from_name(Some("gnome-ext")),
             LogSourceFilter::Extensions
         );
-        assert_eq!(LogSourceFilter::from_name(Some("brew")), LogSourceFilter::Brew);
+        assert_eq!(
+            LogSourceFilter::from_name(Some("brew")),
+            LogSourceFilter::Brew
+        );
         assert_eq!(
             LogSourceFilter::from_name(Some("toolchains")),
             LogSourceFilter::Toolchains
@@ -563,8 +573,7 @@ mod tests {
             Some("rpm-ostree")
         );
 
-        let (fp_text, fp_m, fp_t) =
-            filter_console_lines(&console, LogSourceFilter::Flatpak, "");
+        let (fp_text, fp_m, fp_t) = filter_console_lines(&console, LogSourceFilter::Flatpak, "");
         assert_eq!((fp_m, fp_t), (2, 12));
         assert!(fp_text.contains("[flatpak-user]"));
         assert!(fp_text.contains("[flatpak-system]"));
@@ -582,8 +591,7 @@ mod tests {
         assert_eq!((brew_m, brew_t), (1, 12));
         assert_eq!(brew_text, "[brew] ==> Upgrading ripgrep 14.1.0 -> 14.1.1");
 
-        let (tc_text, tc_m, tc_t) =
-            filter_console_lines(&console, LogSourceFilter::Toolchains, "");
+        let (tc_text, tc_m, tc_t) = filter_console_lines(&console, LogSourceFilter::Toolchains, "");
         assert_eq!((tc_m, tc_t), (2, 12));
         assert!(tc_text.contains("[rustup]"));
         assert!(tc_text.contains("[mise]"));
@@ -604,8 +612,7 @@ mod tests {
         assert_eq!((dbox_m, dbox_t), (1, 12));
         assert_eq!(dbox_text, "[distrobox] Updating fedora-dev container");
 
-        let (fw_text, fw_m, fw_t) =
-            filter_console_lines(&console, LogSourceFilter::Fwupd, "dbx");
+        let (fw_text, fw_m, fw_t) = filter_console_lines(&console, LogSourceFilter::Fwupd, "dbx");
         assert_eq!((fw_m, fw_t), (1, 12));
         assert_eq!(fw_text, "[fwupd] UEFI dbx 20241101");
 

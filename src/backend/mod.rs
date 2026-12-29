@@ -175,7 +175,10 @@ mod tests {
 
     #[test]
     fn parse_progress_dispatches_to_each_backend() {
-        let dnf_hint = parse_progress(UpdateSource::Dnf, "[1/4] Upgrading firefox-140.0-1.fc44.x86_64 50%");
+        let dnf_hint = parse_progress(
+            UpdateSource::Dnf,
+            "[1/4] Upgrading firefox-140.0-1.fc44.x86_64 50%",
+        );
         assert_eq!(dnf_hint.package_name.as_deref(), Some("firefox"));
         assert_eq!(dnf_hint.status, Some(PackageStatus::Installing));
         assert_eq!(dnf_hint.progress, Some(0.5));
@@ -207,11 +210,17 @@ mod tests {
         assert_eq!(ostree_hint.stage_current, Some(2));
         assert_eq!(ostree_hint.stage_total, Some(5));
 
-        let brew_hint = parse_progress(UpdateSource::Homebrew, "==> Pouring ripgrep--14.1.1.x86_64_linux.bottle.tar.gz");
+        let brew_hint = parse_progress(
+            UpdateSource::Homebrew,
+            "==> Pouring ripgrep--14.1.1.x86_64_linux.bottle.tar.gz",
+        );
         assert_eq!(brew_hint.package_name.as_deref(), Some("ripgrep"));
         assert_eq!(brew_hint.status, Some(PackageStatus::Installing));
 
-        let rust_hint = parse_progress(UpdateSource::Rustup, "info: downloading component 'rustc' 50%");
+        let rust_hint = parse_progress(
+            UpdateSource::Rustup,
+            "info: downloading component 'rustc' 50%",
+        );
         assert_eq!(rust_hint.status, Some(PackageStatus::Downloading));
         assert_eq!(rust_hint.progress, Some(0.5));
 
@@ -278,7 +287,12 @@ mod tests {
 
     #[test]
     fn detect_reboot_dispatches_by_source_and_never_triggers_for_flatpak() {
-        let kernel = vec![Package::new_dnf("kernel", "x86_64", "7.1.12-200.fc44", "updates")];
+        let kernel = vec![Package::new_dnf(
+            "kernel",
+            "x86_64",
+            "7.1.12-200.fc44",
+            "updates",
+        )];
         assert!(detect_reboot(UpdateSource::Dnf, "", &kernel));
         assert!(!detect_reboot(UpdateSource::Dnf, "Complete!", &[]));
 

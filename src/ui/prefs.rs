@@ -81,18 +81,17 @@ impl UiPrefs {
     /// Clamp out-of-range dimensions back to Observatory defaults while keeping
     /// the sidebar toggle, source keys, log retention, and normalized user hooks intact.
     pub fn normalized(self) -> Self {
-        let window_width =
-            if (MIN_WINDOW_WIDTH..=MAX_WINDOW_EXTENT).contains(&self.window_width) {
-                self.window_width
-            } else {
-                DEFAULT_WINDOW_WIDTH
-            };
-        let window_height =
-            if (MIN_WINDOW_HEIGHT..=MAX_WINDOW_EXTENT).contains(&self.window_height) {
-                self.window_height
-            } else {
-                DEFAULT_WINDOW_HEIGHT
-            };
+        let window_width = if (MIN_WINDOW_WIDTH..=MAX_WINDOW_EXTENT).contains(&self.window_width) {
+            self.window_width
+        } else {
+            DEFAULT_WINDOW_WIDTH
+        };
+        let window_height = if (MIN_WINDOW_HEIGHT..=MAX_WINDOW_EXTENT).contains(&self.window_height)
+        {
+            self.window_height
+        } else {
+            DEFAULT_WINDOW_HEIGHT
+        };
         let custom_hooks = self
             .custom_hooks
             .into_iter()
@@ -151,10 +150,7 @@ impl UiPrefs {
 }
 
 /// Resolve the XDG UI preferences file path from explicit environment values.
-pub fn config_path_from(
-    xdg_config_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Option<PathBuf> {
+pub fn config_path_from(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(dir) = xdg_config_home.filter(|value| !value.is_empty()) {
         return Some(
             PathBuf::from(dir)
@@ -273,7 +269,10 @@ mod tests {
     #[test]
     fn config_path_prefers_xdg_then_falls_back_to_home() {
         assert_eq!(
-            config_path_from(Some(OsStr::new("/tmp/xdg-cfg")), Some(OsStr::new("/home/alice"))),
+            config_path_from(
+                Some(OsStr::new("/tmp/xdg-cfg")),
+                Some(OsStr::new("/home/alice"))
+            ),
             Some(PathBuf::from("/tmp/xdg-cfg/fedora-updater/ui.json"))
         );
         assert_eq!(
@@ -404,7 +403,10 @@ mod tests {
 
         save_to(&legacy_path, &loaded).expect("save updated prefs");
         let reloaded = load_from(&legacy_path);
-        assert_eq!(reloaded.disabled_sources, BTreeSet::from(["flatpak".into()]));
+        assert_eq!(
+            reloaded.disabled_sources,
+            BTreeSet::from(["flatpak".into()])
+        );
         assert_eq!(
             reloaded.enabled_opt_in_sources,
             BTreeSet::from(["distrobox".into()])
@@ -491,7 +493,9 @@ mod tests {
         assert_eq!(reloaded.custom_hooks[0].check_command, None);
         assert_eq!(reloaded.custom_hooks[0].apply_command, "chezmoi update");
         assert!(reloaded.custom_hooks[0].enabled);
-        assert!(reloaded.source_config().is_enabled(UpdateSource::CustomHook));
+        assert!(reloaded
+            .source_config()
+            .is_enabled(UpdateSource::CustomHook));
     }
 
     #[test]

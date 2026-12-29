@@ -19,8 +19,8 @@ use fedora_updater::model::{
     total_download_bytes, IdleScreen, PackageStatus, RetryAction, RunPass, UpdateSource,
 };
 use fedora_updater::orchestrator::{
-    execute_apply_all, execute_check_all, execute_systemctl_reboot, run_apply_all_with,
-    session_started_event, WorkerMsg, WorkCancel, REBOOT_FAILED_TITLE,
+    execute_apply, execute_check_all, execute_systemctl_reboot, run_apply_with,
+    session_started_event, ApplyRequest, WorkCancel, WorkerMsg, REBOOT_FAILED_TITLE,
 };
 use fedora_updater::presenter::{
     done_header_subtitle, fail_retry_label, idle_chrome, run_heading, soft_error_banner_title,
@@ -129,7 +129,7 @@ impl PipelineHarness {
         self.dispatch(Event::StartApply);
         let (tx, rx) = async_channel::unbounded();
         let cancel = WorkCancel::new();
-        execute_apply_all(&tx, packages, rt, &cancel);
+        execute_apply(&tx, ApplyRequest::full_live(packages), rt, &cancel);
         drop(tx);
         self.drain(&rx);
     }
@@ -148,7 +148,11 @@ fn push_empty_four_source_check(rt: &PipeHelperRuntime) {
     rt.local().push_flatpak_empty(true);
     rt.local().push_flatpak_empty(false);
     rt.push_helper_lines(HelperCommand::CheckFwupdRefresh, vec![], 0);
-    rt.push_helper_fixture(HelperCommand::CheckFwupd, "fwupd/get_updates_no_updates.txt", 2);
+    rt.push_helper_fixture(
+        HelperCommand::CheckFwupd,
+        "fwupd/get_updates_no_updates.txt",
+        2,
+    );
 }
 
 #[test]
@@ -200,7 +204,10 @@ fn e2e_journey_1_happy_path_check_apply_and_reboot_inhibitor_recovery() {
     rt.local().push_flatpak_appstream_ok();
     rt.local().push_flatpak_query(
         true,
-        Ok(flatpak_check_from_fixture("flatpak/check_user_normal.json", None)),
+        Ok(flatpak_check_from_fixture(
+            "flatpak/check_user_normal.json",
+            None,
+        )),
     );
     rt.local().push_flatpak_query(
         false,
@@ -244,7 +251,8 @@ fn e2e_journey_1_happy_path_check_apply_and_reboot_inhibitor_recovery() {
         "systemctl/reboot_block_inhibitor.txt",
         1,
     );
-    rt.local().push_local_lines("systemctl", &["reboot"], vec![], Ok(0));
+    rt.local()
+        .push_local_lines("systemctl", &["reboot"], vec![], Ok(0));
 
     let mut h = PipelineHarness::new();
     h.run_check(&rt, false);
@@ -262,8 +270,7 @@ fn e2e_journey_1_happy_path_check_apply_and_reboot_inhibitor_recovery() {
     };
     assert!(soft_errors.is_empty());
     assert_eq!(packages.len(), 17);
-    let expected_bytes =
-        45_252_164_u64 + 145_752_064_u64 + 251_000_000_u64 + 391_118_848_u64;
+    let expected_bytes = 45_252_164_u64 + 145_752_064_u64 + 251_000_000_u64 + 391_118_848_u64;
     assert_eq!(total_download_bytes(packages), Some(expected_bytes));
     let steam = packages
         .iter()
@@ -325,7 +332,9 @@ fn e2e_journey_1_happy_path_check_apply_and_reboot_inhibitor_recovery() {
     assert_eq!(failed, 0);
     assert!(needs_reboot);
     assert!(failure_reasons.is_empty());
-    assert!(done_pkgs.iter().all(|p| p.status == PackageStatus::Completed));
+    assert!(done_pkgs
+        .iter()
+        .all(|p| p.status == PackageStatus::Completed));
     let done_hdr = window_header(
         HeaderView::Done {
             failed: false,
@@ -391,7 +400,10 @@ fn e2e_journey_2_empty_then_updates_partial_failure_and_check_again_recovery() {
     rt.local().push_flatpak_appstream_ok();
     rt.local().push_flatpak_query(
         true,
-        Ok(flatpak_check_from_fixture("flatpak/check_user_normal.json", None)),
+        Ok(flatpak_check_from_fixture(
+            "flatpak/check_user_normal.json",
+            None,
+        )),
     );
     rt.local().push_flatpak_empty(false);
     rt.push_helper_lines(HelperCommand::CheckFwupdRefresh, vec![], 0);
@@ -456,7 +468,11 @@ fn e2e_journey_2_empty_then_updates_partial_failure_and_check_again_recovery() {
         .contains("Problem 2: problem with installed package"));
 
     h.dispatch(Event::ResetToIdle);
-    let Phase::Idle(ref screen @ IdleScreen::Warning { title, ref detail, .. }) = h.state.phase
+    let Phase::Idle(
+        ref screen @ IdleScreen::Warning {
+            title, ref detail, ..
+        },
+    ) = h.state.phase
     else {
         panic!("expected Warning idle, got {:?}", h.state.phase);
     };
@@ -559,7 +575,7 @@ fn e2e_journey_3_auth_denied_stale_list_refresh_apply_and_mid_install_stop_recov
     h.dispatch(Event::StartApply);
     assert!(!h.state.apply_when_ready);
     let (tx, rx) = async_channel::unbounded();
-    let cancel = run_apply_all_with(tx, apply_pkgs, rt.clone());
+    let cancel = run_apply_with(tx, ApplyRequest::full_live(apply_pkgs), rt.clone());
 
     gate.wait_until_reached(Duration::from_secs(5));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -670,11 +686,18 @@ fn e2e_journey_4_helper_crash_eof_mid_apply_spawns_new_session_on_check() {
     );
 
     // Next Check recovers transparently by spawning PID P2 -> Ready with a fresh package + soft notice check.
-    rt.push_helper_fixture(HelperCommand::CheckDnf, "dnf/check_update_repo_error.txt", 1);
+    rt.push_helper_fixture(
+        HelperCommand::CheckDnf,
+        "dnf/check_update_repo_error.txt",
+        1,
+    );
     rt.local().push_flatpak_appstream_ok();
     rt.local().push_flatpak_query(
         true,
-        Ok(flatpak_check_from_fixture("flatpak/check_user_normal.json", None)),
+        Ok(flatpak_check_from_fixture(
+            "flatpak/check_user_normal.json",
+            None,
+        )),
     );
     rt.local().push_flatpak_empty(false);
     rt.push_helper_lines(HelperCommand::CheckFwupdRefresh, vec![], 0);

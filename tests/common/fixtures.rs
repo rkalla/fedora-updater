@@ -171,8 +171,13 @@ pub fn read_fixture(rel: &str) -> String {
 
 pub fn read_fixture_bytes(rel: &str) -> Vec<u8> {
     let path = fixture_path(rel);
-    std::fs::read(&path)
-        .unwrap_or_else(|e| panic!("failed to read fixture bytes `{}` ({}): {e}", rel, path.display()))
+    std::fs::read(&path).unwrap_or_else(|e| {
+        panic!(
+            "failed to read fixture bytes `{}` ({}): {e}",
+            rel,
+            path.display()
+        )
+    })
 }
 
 pub fn read_fixture_json<T: DeserializeOwned>(rel: &str) -> T {

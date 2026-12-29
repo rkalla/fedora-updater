@@ -122,7 +122,8 @@ impl CleanupPlan {
     /// Deduplicate by `(source, id)` and sort deterministically for stable UI display.
     pub fn normalize(&mut self) {
         let mut seen = BTreeSet::new();
-        self.items.retain(|item| seen.insert((item.source, item.id.clone())));
+        self.items
+            .retain(|item| seen.insert((item.source, item.id.clone())));
         self.items.sort_by(|a, b| {
             a.source
                 .cmp(&b.source)
@@ -196,9 +197,7 @@ pub fn parse_flatpak_unused_dry_run(raw: &str, user: bool) -> Vec<CleanupItem> {
 
     for raw_line in cleaned.lines() {
         let line = raw_line.trim();
-        if line.is_empty()
-            || is_flatpak_non_row_line(line)
-        {
+        if line.is_empty() || is_flatpak_non_row_line(line) {
             continue;
         }
 
@@ -226,10 +225,7 @@ pub fn parse_flatpak_unused_dry_run(raw: &str, user: bool) -> Vec<CleanupItem> {
             .nth(1)
             .filter(|c| is_flatpak_branch_col(c));
 
-        let size_bytes = columns
-            .iter()
-            .rev()
-            .find_map(|c| extract_size_bytes(c));
+        let size_bytes = columns.iter().rev().find_map(|c| extract_size_bytes(c));
 
         let id = ref_col.to_string();
         if !seen.insert(id.clone()) {
@@ -268,7 +264,9 @@ pub fn parse_brew_autoremove_dry_run(raw: &str) -> Vec<CleanupItem> {
             || line.starts_with('#')
             || line.to_ascii_lowercase().starts_with("would autoremove")
             || line.to_ascii_lowercase().starts_with("no unneeded")
-            || line.to_ascii_lowercase().starts_with("nothing to autoremove")
+            || line
+                .to_ascii_lowercase()
+                .starts_with("nothing to autoremove")
         {
             continue;
         }
@@ -281,7 +279,11 @@ pub fn parse_brew_autoremove_dry_run(raw: &str) -> Vec<CleanupItem> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .collect();
-            if let Some(formula) = parts.first().copied().filter(|f| looks_like_formula_name(f)) {
+            if let Some(formula) = parts
+                .first()
+                .copied()
+                .filter(|f| looks_like_formula_name(f))
+            {
                 let size_bytes = parts.get(1).and_then(|s| extract_size_bytes(s));
                 if seen.insert(formula.to_string()) {
                     items.push(CleanupItem {
@@ -450,7 +452,12 @@ fn extract_size_bytes(raw: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    fn sample_ref(formatted_ref: &str, name: &str, branch: &str, size: Option<u64>) -> FlatpakListedRef {
+    fn sample_ref(
+        formatted_ref: &str,
+        name: &str,
+        branch: &str,
+        size: Option<u64>,
+    ) -> FlatpakListedRef {
         FlatpakListedRef {
             formatted_ref: formatted_ref.to_string(),
             name: name.to_string(),
@@ -496,7 +503,9 @@ mod tests {
         };
         plan.normalize();
         assert_eq!(plan.known_reclaimable_bytes(), 1_370_000_000);
-        assert!(plan.summary_banner_title().starts_with("Clean up 2 unused items ("));
+        assert!(plan
+            .summary_banner_title()
+            .starts_with("Clean up 2 unused items ("));
         assert!(plan.has_flatpak_user());
         assert!(!plan.has_flatpak_system());
         assert!(!plan.has_homebrew());
@@ -541,10 +550,14 @@ readline\t2.0 MB
         assert!(items[1].size_bytes.is_some());
         assert_eq!(items[2].id, "readline");
         assert!(items[2].size_bytes.is_some());
-        assert!(items.iter().all(|item| item.source == CleanupSource::Homebrew));
+        assert!(items
+            .iter()
+            .all(|item| item.source == CleanupSource::Homebrew));
         assert!(items.iter().all(|item| item.user_scope));
 
-        assert!(parse_brew_autoremove_dry_run("==> No unneeded formulae to autoremove.\n").is_empty());
+        assert!(
+            parse_brew_autoremove_dry_run("==> No unneeded formulae to autoremove.\n").is_empty()
+        );
     }
 
     #[test]
@@ -555,7 +568,13 @@ readline\t2.0 MB
         );
         assert_eq!(
             flatpak_uninstall_unused_args(false),
-            ["uninstall", "--system", "--unused", "-y", "--noninteractive"]
+            [
+                "uninstall",
+                "--system",
+                "--unused",
+                "-y",
+                "--noninteractive"
+            ]
         );
     }
 }

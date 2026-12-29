@@ -13,8 +13,8 @@ use fedora_updater::backend::flatpak::FlatpakOpKind;
 use fedora_updater::model::UpdateSource;
 
 fn collect_files(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
-    for entry in std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("read_dir {} failed: {e}", dir.display()))
+    for entry in
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {} failed: {e}", dir.display()))
     {
         let entry = entry.expect("dir entry");
         let path: PathBuf = entry.path();
@@ -138,7 +138,10 @@ fn flatpak_fixtures_deserialize_and_contain_expected_signals() {
     assert_eq!(user.update_source(), UpdateSource::FlatpakUser);
     assert_eq!(user.refs.len(), 3);
     assert_eq!(user.ops.len(), 3);
-    assert!(user.refs.iter().any(|r| r.version.is_empty() && !r.branch.is_empty()));
+    assert!(user
+        .refs
+        .iter()
+        .any(|r| r.version.is_empty() && !r.branch.is_empty()));
     assert!(user.refs.iter().any(|r| r.summary.is_some()));
 
     let sys = read_flatpak_fixture("flatpak/check_system_nvidia_extension.json");
@@ -223,10 +226,7 @@ fn fwupd_fixtures_contain_expected_signals() {
         .is_some_and(|flags| flags.iter().any(|f| f == "needs-reboot")));
 
     let reboot_false = read_fixture_value("fwupd/check_reboot_needed_false.json");
-    assert_eq!(
-        reboot_false["Devices"].as_array().map(Vec::len),
-        Some(0)
-    );
+    assert_eq!(reboot_false["Devices"].as_array().map(Vec::len), Some(0));
 
     let dbus_devs = read_fixture_value("fwupd/dbus_devices_and_upgrades.json");
     assert_eq!(dbus_devs["Devices"].as_array().map(Vec::len), Some(3));
@@ -239,9 +239,9 @@ fn fwupd_fixtures_contain_expected_signals() {
 #[test]
 fn release_upgrade_and_systemctl_fixtures_contain_expected_signals() {
     let f45 = read_fixture_value("release_upgrade/collections_f45_active.json");
-    assert!(f45["collections"]
-        .as_array()
-        .is_some_and(|c| c.iter().any(|r| r["version"] == "45" && r["status"] == "Active")));
+    assert!(f45["collections"].as_array().is_some_and(|c| c
+        .iter()
+        .any(|r| r["version"] == "45" && r["status"] == "Active")));
 
     let current = read_fixture_value("release_upgrade/collections_already_current.json");
     assert!(current["collections"]
@@ -252,9 +252,9 @@ fn release_upgrade_and_systemctl_fixtures_contain_expected_signals() {
     assert!(multi["collections"]
         .as_array()
         .is_some_and(|c| c.iter().any(|r| r["name"] == "Fedora EPEL")));
-    assert!(multi["collections"]
-        .as_array()
-        .is_some_and(|c| c.iter().any(|r| r["version"] == "46" && r["status"] == "Active")));
+    assert!(multi["collections"].as_array().is_some_and(|c| c
+        .iter()
+        .any(|r| r["version"] == "46" && r["status"] == "Active")));
 
     let malformed = read_fixture("release_upgrade/collections_malformed.txt");
     assert!(serde_json::from_str::<serde_json::Value>(&malformed).is_err());
@@ -329,10 +329,7 @@ fn gnome_extensions_fixtures_contain_expected_signals() {
         empty["apps-menu@gnome-shell-extensions.gcampax.github.com"]["type"],
         1
     );
-    assert_eq!(
-        empty["dash-to-dock@micxgx.gmail.com"]["hasUpdate"],
-        false
-    );
+    assert_eq!(empty["dash-to-dock@micxgx.gmail.com"]["hasUpdate"], false);
 
     let replies = read_fixture_value("gnome_extensions/install_replies.json");
     assert_eq!(replies["replies"].as_array().map(Vec::len), Some(4));

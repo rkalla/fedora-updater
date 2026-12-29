@@ -21,7 +21,7 @@ Single multi-call Rust binary (`fedora-updater` GNOME/GTK4/Libadwaita GUI and `f
   - `src/console.rs` — streaming console output buffer and deltas.
   - `src/run_log.rs` — bounded run-history telemetry and retention (`$XDG_STATE_HOME/fedora-updater/runs.jsonl`).
 - **Execution & backends:**
-  - `src/orchestrator.rs` — check/apply/history/release-upgrade workflow execution (`OrchestratorRuntime`).
+  - `src/orchestrator/` — check/apply/history/cleanup workflow submodules (`mod.rs`, `apply.rs`, `check.rs`, `config.rs`, `lifecycle.rs`, `runtime.rs`, `tests.rs`; `OrchestratorRuntime`).
   - `src/release_upgrade.rs` — Fedora release-upgrade flow.
   - `src/backend/` — per-source backends declared in `src/backend/mod.rs` (native D-Bus/library clients and CLI parsers: `dnf_dbus.rs` / `dnf.rs`, Atomic `rpm_ostree.rs`, `flatpak.rs` via runtime `dlopen` of `libflatpak.so.0`, `fwupd_dbus.rs` / `fwupd.rs`, `logind.rs` live shutdown-inhibitor monitoring, `gnome_extensions.rs`, `brew.rs`, `rustup.rs`, `mise.rs`, opt-in `containers.rs` / `hooks.rs`, and `cleanup.rs`).
 - **Privilege boundary:**
@@ -43,9 +43,10 @@ Single multi-call Rust binary (`fedora-updater` GNOME/GTK4/Libadwaita GUI and `f
 
 ## Verification
 
-Before committing code changes, run the relevant checks (all four for full code changes; skip unaffected build/test steps for docs-only edits):
+Before committing code changes, run the relevant checks (all five for full code changes; skip unaffected build/test steps for docs-only edits):
 
 ```bash
+cargo fmt --all -- --check                # consistent rustfmt formatting
 cargo test                                # fast offline unit/state/functional/pipe tests
 ./scripts/test-ui-headless.sh             # headless GTK4/Libadwaita UI E2E tests
 cargo clippy --all-targets -- -D warnings # strict lints, zero warnings

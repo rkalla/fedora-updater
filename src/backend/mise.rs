@@ -26,10 +26,8 @@ pub fn extra_search_dirs(home_env: Option<&OsStr>) -> Vec<PathBuf> {
 }
 
 /// Environment passed to `mise outdated --json` so checks bypass mise's 1-hour remote version cache.
-pub const CHECK_ENV: &[(&str, &str)] = &[
-    ("MISE_YES", "1"),
-    ("MISE_FETCH_REMOTE_VERSIONS_CACHE", "0"),
-];
+pub const CHECK_ENV: &[(&str, &str)] =
+    &[("MISE_YES", "1"), ("MISE_FETCH_REMOTE_VERSIONS_CACHE", "0")];
 /// Environment passed to `mise upgrade` for non-interactive execution.
 pub const APPLY_ENV: &[(&str, &str)] = &[("MISE_YES", "1")];
 

@@ -95,15 +95,7 @@ pub const HISTORY_TRANSACTION_ATTRS: &[&str] = &[
 ];
 
 pub const HISTORY_PACKAGE_ATTRS: &[&str] = &[
-    "name",
-    "epoch",
-    "version",
-    "release",
-    "arch",
-    "evr",
-    "repo_id",
-    "action",
-    "reason",
+    "name", "epoch", "version", "release", "arch", "evr", "repo_id", "action", "reason",
 ];
 
 #[derive(Clone)]
@@ -117,9 +109,7 @@ struct ActiveDnfSession {
 static ACTIVE_DNF_SESSION: Mutex<Option<ActiveDnfSession>> = Mutex::new(None);
 
 fn set_active_session(session: Option<ActiveDnfSession>) {
-    let mut guard = ACTIVE_DNF_SESSION
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = ACTIVE_DNF_SESSION.lock().unwrap_or_else(|e| e.into_inner());
     *guard = session;
 }
 
@@ -177,7 +167,10 @@ pub fn expire_cache_options() -> HashMap<&'static str, Value<'static>> {
 ///
 /// For `scope == "upgrades"`, sets `"latest-limit": 1` so repositories that retain
 /// multiple versions only report the newest candidate per `name.arch`.
-pub fn list_rpm_options<'a>(scope: &'a str, patterns: &'a [String]) -> HashMap<&'static str, Value<'a>> {
+pub fn list_rpm_options<'a>(
+    scope: &'a str,
+    patterns: &'a [String],
+) -> HashMap<&'static str, Value<'a>> {
     let mut opts: HashMap<&'static str, Value<'a>> = HashMap::new();
     opts.insert("scope", Value::Str(scope.into()));
     opts.insert("package_attrs", Value::from(LIST_PACKAGE_ATTRS.to_vec()));
@@ -202,14 +195,8 @@ pub fn resolve_options() -> HashMap<&'static str, Value<'static>> {
 /// Options passed to `Goal.do_transaction`.
 pub fn do_transaction_options(mode: ApplyMode) -> HashMap<&'static str, Value<'static>> {
     let mut opts = HashMap::new();
-    opts.insert(
-        "offline",
-        Value::Bool(mode == ApplyMode::OfflineOnReboot),
-    );
-    opts.insert(
-        "downloadonly",
-        Value::Bool(mode == ApplyMode::DownloadOnly),
-    );
+    opts.insert("offline", Value::Bool(mode == ApplyMode::OfflineOnReboot));
+    opts.insert("downloadonly", Value::Bool(mode == ApplyMode::DownloadOnly));
     opts.insert("interactive", Value::Bool(true));
     opts
 }
@@ -350,9 +337,7 @@ impl DnfAdvisoryRecord {
         if !name.is_empty() {
             return name.to_string();
         }
-        self.advisoryid
-            .map(|id| id.to_string())
-            .unwrap_or_default()
+        self.advisoryid.map(|id| id.to_string()).unwrap_or_default()
     }
 
     pub fn to_package_advisory(&self) -> PackageAdvisory {
@@ -419,7 +404,10 @@ impl DnfAdvisoryRecord {
 }
 
 /// Compute signed installed size delta `(new - installed)` safely.
-pub fn compute_install_size_delta(new_size: Option<u64>, installed_size: Option<u64>) -> Option<i64> {
+pub fn compute_install_size_delta(
+    new_size: Option<u64>,
+    installed_size: Option<u64>,
+) -> Option<i64> {
     let diff = i128::from(new_size?) - i128::from(installed_size?);
     Some(diff.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
 }
@@ -487,7 +475,8 @@ pub fn packages_from_dnf_dbus(
             if !old.is_empty() {
                 pkg.old_version = Some(old);
             }
-            pkg.install_size_delta = compute_install_size_delta(upg.install_size, inst.install_size);
+            pkg.install_size_delta =
+                compute_install_size_delta(upg.install_size, inst.install_size);
         }
 
         let mut attached_ids = HashSet::new();
@@ -604,9 +593,7 @@ pub fn find_raced_remote_repos(
         if !repo.is_remote_expirable() || refreshed_repo_ids.contains(&repo.id) {
             continue;
         }
-        let touched_during_scan = repo
-            .cache_updated
-            .is_some_and(|ts| ts >= recent_threshold);
+        let touched_during_scan = repo.cache_updated.is_some_and(|ts| ts >= recent_threshold);
         if saw_some_download || touched_during_scan {
             raced.push(repo.id.clone());
         }
@@ -632,10 +619,8 @@ pub fn summarize_repo_refresh(
     raced: &[String],
     attempt: usize,
 ) -> (DnfRunMeta, String) {
-    let remote_repos: Vec<&DnfRepoInfo> = repos
-        .iter()
-        .filter(|r| r.is_remote_expirable())
-        .collect();
+    let remote_repos: Vec<&DnfRepoInfo> =
+        repos.iter().filter(|r| r.is_remote_expirable()).collect();
     let repos_total = remote_repos.len();
     let repos_refreshed = remote_repos
         .iter()
@@ -714,11 +699,7 @@ pub fn extract_obsoleting_upgrades(
         if !existing_keys.insert((rec.name.clone(), rec.arch.clone())) {
             continue;
         }
-        if rec
-            .summary
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
-        {
+        if rec.summary.as_deref().is_none_or(|s| s.trim().is_empty()) {
             let mut old_names: Vec<&str> = item
                 .replaces
                 .iter()
@@ -1011,11 +992,7 @@ impl DnfSignalTracker {
                     ..Default::default()
                 }
             }
-            DnfDbusSignal::DownloadMirrorFailure {
-                message,
-                url,
-                ..
-            } => TrackedStep {
+            DnfDbusSignal::DownloadMirrorFailure { message, url, .. } => TrackedStep {
                 log_line: Some(format!("Mirror error ({url}): {message}")),
                 ..Default::default()
             },
@@ -1054,7 +1031,8 @@ impl DnfSignalTracker {
                 hint: Some(ProgressHint {
                     package_name: None,
                     status: None,
-                    progress: (total > 0).then(|| (processed as f64 / total as f64).clamp(0.0, 1.0)),
+                    progress: (total > 0)
+                        .then(|| (processed as f64 / total as f64).clamp(0.0, 1.0)),
                     phase_label: Some("Preparing transaction".into()),
                     stage_current: None,
                     stage_total: None,
@@ -1182,7 +1160,8 @@ impl DnfSignalTracker {
                 hint: Some(ProgressHint {
                     package_name: None,
                     status: None,
-                    progress: (total > 0).then(|| (processed as f64 / total as f64).clamp(0.0, 1.0)),
+                    progress: (total > 0)
+                        .then(|| (processed as f64 / total as f64).clamp(0.0, 1.0)),
                     phase_label: Some("Verifying packages".into()),
                     stage_current: (total > 0).then_some(processed.min(total) as u32),
                     stage_total: (total > 0).then_some(total as u32),
@@ -1235,7 +1214,11 @@ impl DnfSignalTracker {
         (done, total)
     }
 
-    fn sample_throughput(&mut self, timestamp_ms: u64, force_min_window: bool) -> Option<ThroughputSample> {
+    fn sample_throughput(
+        &mut self,
+        timestamp_ms: u64,
+        force_min_window: bool,
+    ) -> Option<ThroughputSample> {
         let downloaded_bytes = self.total_downloaded_bytes();
         let Some(prev_ms) = self.last_sample_ms else {
             self.last_sample_ms = Some(timestamp_ms);
@@ -1543,7 +1526,11 @@ impl<'a> SessionGuard<'a> {
             Err(e) if is_dbus_unavailable(&e) => {
                 return Err(NativeOutcome::Unavailable(e.to_string()));
             }
-            Err(e) => return Err(NativeOutcome::Handled(Err(format!("SessionManager proxy failed: {e}")))),
+            Err(e) => {
+                return Err(NativeOutcome::Handled(Err(format!(
+                    "SessionManager proxy failed: {e}"
+                ))))
+            }
         };
         let opts = open_session_options();
         match proxy.call::<_, _, OwnedObjectPath>("open_session", &(opts,)) {
@@ -1598,12 +1585,19 @@ fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn expire_repo_cache(base_proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) -> Result<(), NativeOutcome<Vec<Package>>> {
-    let res: Result<(bool, String), _> =
-        base_proxy.call("clean_with_options", &("expire-cache", expire_cache_options()));
+fn expire_repo_cache(
+    base_proxy: &Proxy<'_>,
+    on_line: &mut dyn FnMut(String),
+) -> Result<(), NativeOutcome<Vec<Package>>> {
+    let res: Result<(bool, String), _> = base_proxy.call(
+        "clean_with_options",
+        &("expire-cache", expire_cache_options()),
+    );
     let outcome = match res {
         Ok(pair) => Ok(pair),
-        Err(zbus::Error::MethodError(ref name, _, _)) if name.as_str().ends_with("UnknownMethod") => {
+        Err(zbus::Error::MethodError(ref name, _, _))
+            if name.as_str().ends_with("UnknownMethod") =>
+        {
             base_proxy.call::<_, _, (bool, String)>("clean", &("expire-cache",))
         }
         Err(e) => Err(e),
@@ -1618,7 +1612,9 @@ fn expire_repo_cache(base_proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) ->
         }
         Err(e) if is_dbus_unavailable(&e) => Err(NativeOutcome::Unavailable(e.to_string())),
         Err(e) => {
-            on_line(format!("Warning: could not expire DNF cache before refresh: {e}"));
+            on_line(format!(
+                "Warning: could not expire DNF cache before refresh: {e}"
+            ));
             Ok(())
         }
     }
@@ -1685,7 +1681,8 @@ fn read_all_repos_tracking_downloads(
             }
             match read_fut.as_mut().poll(cx) {
                 Poll::Ready(res) => {
-                    while let Poll::Ready(Some(msg_res)) = Pin::new(&mut base_stream).poll_next(cx) {
+                    while let Poll::Ready(Some(msg_res)) = Pin::new(&mut base_stream).poll_next(cx)
+                    {
                         if let Ok(msg) = msg_res {
                             record_repo_download_signal(&msg, session_path, &mut refreshed_repos);
                         }
@@ -1727,14 +1724,20 @@ fn query_obsoleting_upgrades(
     existing_upgrades: &[DnfRpmRecord],
     on_line: &mut dyn FnMut(String),
 ) -> Vec<DnfRpmRecord> {
-    if let Err(e) = rpm_proxy.call::<_, _, ()>("upgrade", &(Vec::<&str>::new(), non_interactive_options())) {
-        on_line(format!("Obsoleting package probe skipped: Rpm.upgrade failed: {e}"));
+    if let Err(e) =
+        rpm_proxy.call::<_, _, ()>("upgrade", &(Vec::<&str>::new(), non_interactive_options()))
+    {
+        on_line(format!(
+            "Obsoleting package probe skipped: Rpm.upgrade failed: {e}"
+        ));
         return Vec::new();
     }
     let goal_proxy = match Proxy::new(conn, DNF_DEST, session_path, GOAL_IFACE) {
         Ok(p) => p,
         Err(e) => {
-            on_line(format!("Obsoleting package probe skipped: Goal proxy failed: {e}"));
+            on_line(format!(
+                "Obsoleting package probe skipped: Goal proxy failed: {e}"
+            ));
             return Vec::new();
         }
     };
@@ -1745,7 +1748,9 @@ fn query_obsoleting_upgrades(
     let (items, result_code) = match resolve_res {
         Ok(pair) => pair,
         Err(e) => {
-            on_line(format!("Obsoleting package probe skipped: Goal.resolve failed: {e}"));
+            on_line(format!(
+                "Obsoleting package probe skipped: Goal.resolve failed: {e}"
+            ));
             return Vec::new();
         }
     };
@@ -1767,14 +1772,16 @@ fn query_obsoleting_upgrades(
     if let Ok(avail) = query_rpm_records(rpm_proxy, "available", &names) {
         let mut by_key: HashMap<(String, String, String), &DnfRpmRecord> = HashMap::new();
         for rec in &avail {
-            by_key.insert(
-                (rec.name.clone(), rec.arch.clone(), rec.display_evr()),
-                rec,
-            );
+            by_key.insert((rec.name.clone(), rec.arch.clone(), rec.display_evr()), rec);
         }
         for rec in &mut obsoleting {
-            if let Some(meta) = by_key.get(&(rec.name.clone(), rec.arch.clone(), rec.display_evr())) {
-                if meta.summary.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            if let Some(meta) = by_key.get(&(rec.name.clone(), rec.arch.clone(), rec.display_evr()))
+            {
+                if meta
+                    .summary
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
                     rec.summary = meta.summary.clone();
                 }
                 if rec.download_size.is_none() {
@@ -1800,9 +1807,7 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
 
 /// Zero-password update check over `org.rpm.dnf.v0`, returning repo freshness telemetry
 /// alongside discovered packages.
-pub fn check_updates_with_report(
-    on_line: &mut dyn FnMut(String),
-) -> NativeOutcome<DnfCheckReport> {
+pub fn check_updates_with_report(on_line: &mut dyn FnMut(String)) -> NativeOutcome<DnfCheckReport> {
     let conn = match Connection::system() {
         Ok(c) => c,
         Err(e) => return NativeOutcome::Unavailable(format!("System D-Bus unavailable: {e}")),
@@ -1897,7 +1902,9 @@ pub fn check_updates_with_report(
     }
 
     let Some(guard) = active_guard else {
-        return NativeOutcome::Handled(Err("Failed to establish verified dnf5daemon session".into()));
+        return NativeOutcome::Handled(Err(
+            "Failed to establish verified dnf5daemon session".into()
+        ));
     };
 
     let rpm_proxy = match Proxy::new(&conn, DNF_DEST, guard.path_str(), RPM_IFACE) {
@@ -1910,7 +1917,8 @@ pub fn check_updates_with_report(
         Err(e) => return NativeOutcome::Handled(Err(e)),
     };
 
-    let obsoleting = query_obsoleting_upgrades(&conn, guard.path_str(), &rpm_proxy, &upgrades, on_line);
+    let obsoleting =
+        query_obsoleting_upgrades(&conn, guard.path_str(), &rpm_proxy, &upgrades, on_line);
     if !obsoleting.is_empty() {
         on_line(format!(
             "Found {} obsoleting replacement package(s)",
@@ -1995,7 +2003,9 @@ fn query_rpm_list_fd(
     let call_res: Result<(String,), _> = rpm_proxy.call("list_fd", &(opts, fd));
     // Note: `fd` was consumed cleanly inside `call` and dropped after sending, so the writer
     // side in this process is closed even if the call failed.
-    let _transfer_id = call_res.map_err(|e| format!("Rpm.list_fd call failed: {e}"))?.0;
+    let _transfer_id = call_res
+        .map_err(|e| format!("Rpm.list_fd call failed: {e}"))?
+        .0;
 
     let raw = reader_handle
         .join()
@@ -2003,7 +2013,10 @@ fn query_rpm_list_fd(
     parse_list_fd_ndjson(&raw)
 }
 
-fn query_advisories(conn: &Connection, session_path: &str) -> Result<Vec<DnfAdvisoryRecord>, String> {
+fn query_advisories(
+    conn: &Connection,
+    session_path: &str,
+) -> Result<Vec<DnfAdvisoryRecord>, String> {
     let adv_proxy = Proxy::new(conn, DNF_DEST, session_path, ADVISORY_IFACE)
         .map_err(|e| format!("Advisory proxy failed: {e}"))?;
     let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
@@ -2039,10 +2052,7 @@ pub fn get_history(limit: i64) -> NativeOutcome<Vec<DnfHistoryTransaction>> {
         "transaction_attrs",
         Value::from(HISTORY_TRANSACTION_ATTRS.to_vec()),
     );
-    opts.insert(
-        "package_attrs",
-        Value::from(HISTORY_PACKAGE_ATTRS.to_vec()),
-    );
+    opts.insert("package_attrs", Value::from(HISTORY_PACKAGE_ATTRS.to_vec()));
 
     match proxy.call::<_, _, Vec<HashMap<String, OwnedValue>>>("list", &(opts,)) {
         Ok(list) => NativeOutcome::Handled(Ok(list.iter().map(parse_dnf_history_dict).collect())),
@@ -2122,7 +2132,9 @@ pub fn apply_updates(
     match base_proxy.call::<_, _, bool>("read_all_repos", &()) {
         Ok(true) => {}
         Ok(false) => {
-            return NativeOutcome::Handled(Err("dnf5daemon Base.read_all_repos returned false".into()));
+            return NativeOutcome::Handled(Err(
+                "dnf5daemon Base.read_all_repos returned false".into()
+            ));
         }
         Err(e) if is_dbus_unavailable(&e) => return NativeOutcome::Unavailable(e.to_string()),
         Err(e) => return NativeOutcome::Handled(Err(format!("Base.read_all_repos failed: {e}"))),
@@ -2138,13 +2150,14 @@ pub fn apply_updates(
         .collect();
     pattern_names.sort();
     pattern_names.dedup();
-    let (upgrade_specs, install_specs) = match query_rpm_records(&rpm_proxy, "installed", &pattern_names) {
-        Ok(recs) => {
-            let installed_names: HashSet<String> = recs.into_iter().map(|r| r.name).collect();
-            partition_upgrade_and_install_specs(&specs, &installed_names)
-        }
-        Err(_) => (specs.clone(), Vec::new()),
-    };
+    let (upgrade_specs, install_specs) =
+        match query_rpm_records(&rpm_proxy, "installed", &pattern_names) {
+            Ok(recs) => {
+                let installed_names: HashSet<String> = recs.into_iter().map(|r| r.name).collect();
+                partition_upgrade_and_install_specs(&specs, &installed_names)
+            }
+            Err(_) => (specs.clone(), Vec::new()),
+        };
     let empty_opts: HashMap<&str, Value<'_>> = HashMap::new();
     if !upgrade_specs.is_empty() {
         let upg_refs: Vec<&str> = upgrade_specs.iter().map(String::as_str).collect();
@@ -2374,10 +2387,7 @@ fn run_transaction_with_signals(
         let mut cancel_sent = false;
 
         poll_fn(|cx| {
-            if cancel.is_cancelled()
-                && !active_in_txn.load(Ordering::SeqCst)
-                && !cancel_sent
-            {
+            if cancel.is_cancelled() && !active_in_txn.load(Ordering::SeqCst) && !cancel_sent {
                 cancel_sent = true;
                 active_cancelled.store(true, Ordering::SeqCst);
                 let cancel_conn = conn.clone();
@@ -2470,8 +2480,9 @@ fn finalize_offline_transaction(
     let proxy = Proxy::new(conn, DNF_DEST, session_path, OFFLINE_IFACE)
         .map_err(|e| format!("Offline proxy failed: {e}"))?;
 
-    let (pending, status_map): (bool, HashMap<String, OwnedValue>) =
-        proxy.call("get_status", &()).unwrap_or((false, HashMap::new()));
+    let (pending, status_map): (bool, HashMap<String, OwnedValue>) = proxy
+        .call("get_status", &())
+        .unwrap_or((false, HashMap::new()));
     let state_str = status_map
         .get("status")
         .and_then(value_as_string)
@@ -2685,11 +2696,17 @@ fn decode_dnf_dbus_signal(
 pub fn parse_rpm_dict(dict: &HashMap<String, OwnedValue>) -> DnfRpmRecord {
     DnfRpmRecord {
         id: dict.get("id").and_then(value_as_i64),
-        name: dict.get("name").and_then(value_as_string).unwrap_or_default(),
+        name: dict
+            .get("name")
+            .and_then(value_as_string)
+            .unwrap_or_default(),
         epoch: dict.get("epoch").and_then(value_as_string),
         version: dict.get("version").and_then(value_as_string),
         release: dict.get("release").and_then(value_as_string),
-        arch: dict.get("arch").and_then(value_as_string).unwrap_or_default(),
+        arch: dict
+            .get("arch")
+            .and_then(value_as_string)
+            .unwrap_or_default(),
         repo_id: dict
             .get("repo_id")
             .and_then(value_as_string)
@@ -2700,7 +2717,10 @@ pub fn parse_rpm_dict(dict: &HashMap<String, OwnedValue>) -> DnfRpmRecord {
             .and_then(value_as_u64),
         install_size: dict.get("install_size").and_then(value_as_u64),
         summary: dict.get("summary").and_then(value_as_string),
-        evr: dict.get("evr").and_then(value_as_string).unwrap_or_default(),
+        evr: dict
+            .get("evr")
+            .and_then(value_as_string)
+            .unwrap_or_default(),
     }
 }
 
@@ -2709,7 +2729,10 @@ pub fn parse_repo_dict(dict: &HashMap<String, OwnedValue>) -> DnfRepoInfo {
     DnfRepoInfo {
         id: dict.get("id").and_then(value_as_string).unwrap_or_default(),
         enabled: dict.get("enabled").and_then(value_as_bool).unwrap_or(true),
-        baseurl: dict.get("baseurl").map(value_as_string_list).unwrap_or_default(),
+        baseurl: dict
+            .get("baseurl")
+            .map(value_as_string_list)
+            .unwrap_or_default(),
         metalink: dict.get("metalink").and_then(value_as_string),
         mirrorlist: dict.get("mirrorlist").and_then(value_as_string),
         metadata_expire: dict.get("metadata_expire").and_then(value_as_i64),
@@ -2805,12 +2828,18 @@ pub fn parse_advisory_dict(dict: &HashMap<String, OwnedValue>) -> DnfAdvisoryRec
 
     DnfAdvisoryRecord {
         advisoryid: dict.get("advisoryid").and_then(value_as_i64),
-        name: dict.get("name").and_then(value_as_string).unwrap_or_default(),
+        name: dict
+            .get("name")
+            .and_then(value_as_string)
+            .unwrap_or_default(),
         title: dict
             .get("title")
             .and_then(value_as_string)
             .unwrap_or_default(),
-        kind: dict.get("type").and_then(value_as_string).unwrap_or_default(),
+        kind: dict
+            .get("type")
+            .and_then(value_as_string)
+            .unwrap_or_default(),
         severity: dict.get("severity").and_then(value_as_string),
         description: dict.get("description").and_then(value_as_string),
         references,
@@ -2840,7 +2869,10 @@ pub fn parse_dnf_history_dict(dict: &HashMap<String, OwnedValue>) -> DnfHistoryT
     }
 }
 
-fn parse_history_pkg_list(val: Option<&OwnedValue>, default_action: &str) -> Vec<HistoryPackageChange> {
+fn parse_history_pkg_list(
+    val: Option<&OwnedValue>,
+    default_action: &str,
+) -> Vec<HistoryPackageChange> {
     let Some(val) = val else {
         return Vec::new();
     };
@@ -2866,7 +2898,10 @@ fn parse_history_pkg_list(val: Option<&OwnedValue>, default_action: &str) -> Vec
                 });
             Some(HistoryPackageChange {
                 name,
-                arch: item.get("arch").and_then(value_as_string).unwrap_or_default(),
+                arch: item
+                    .get("arch")
+                    .and_then(value_as_string)
+                    .unwrap_or_default(),
                 evr,
                 original_evr: item.get("original_evr").and_then(value_as_string),
                 action: item
@@ -2975,7 +3010,10 @@ mod tests {
     #[test]
     fn open_session_options_must_never_pass_config_overrides() {
         let opts = open_session_options();
-        assert!(opts.is_empty(), "open_session({{}}) must stay empty to avoid base.Config.override");
+        assert!(
+            opts.is_empty(),
+            "open_session({{}}) must stay empty to avoid base.Config.override"
+        );
         assert!(!opts.contains_key("config"));
 
         let res = resolve_options();
@@ -3170,7 +3208,10 @@ mod tests {
             verify.hint.as_ref().and_then(|h| h.phase_label.as_deref()),
             Some("Verifying packages")
         );
-        assert_eq!(verify.hint.as_ref().and_then(|h| h.package_name.as_deref()), None);
+        assert_eq!(
+            verify.hint.as_ref().and_then(|h| h.package_name.as_deref()),
+            None
+        );
 
         let done = tracker.apply(DnfDbusSignal::TransactionAfterComplete { success: true });
         assert_eq!(done.transaction_finished, Some(true));
@@ -3247,7 +3288,10 @@ mod tests {
         assert_eq!(merged[1].title, "System Firmware");
         assert_eq!(merged[1].status, "Restart Required");
         assert!(merged[1].succeeded);
-        assert_eq!(merged[1].changes[0].display_version_change(), "0.1.32 → 0.1.33");
+        assert_eq!(
+            merged[1].changes[0].display_version_change(),
+            "0.1.32 → 0.1.33"
+        );
         assert_eq!(merged[2].source, HistorySource::Dnf);
         assert_eq!(merged[2].title, "htop");
     }
@@ -3313,7 +3357,10 @@ mod tests {
         assert!(!upg_opts.contains_key("patterns"));
 
         let inst_opts = list_rpm_options("installed", &patterns);
-        assert_eq!(inst_opts.get("scope"), Some(&Value::Str("installed".into())));
+        assert_eq!(
+            inst_opts.get("scope"),
+            Some(&Value::Str("installed".into()))
+        );
         assert!(!inst_opts.contains_key("latest-limit"));
         assert!(inst_opts.contains_key("patterns"));
     }
@@ -3360,7 +3407,9 @@ mod tests {
         ];
 
         // Normal run: both expirable remote repos downloaded.
-        let both: HashSet<String> = ["updates".into(), "brave-browser".into()].into_iter().collect();
+        let both: HashSet<String> = ["updates".into(), "brave-browser".into()]
+            .into_iter()
+            .collect();
         assert!(find_raced_remote_repos(&repos, &both, 1_796_000_000).is_empty());
 
         // Scan 2 race: brave refreshed, `updates` skipped via concurrent clone_root_metadata.
@@ -3395,7 +3444,9 @@ mod tests {
             DnfRepoInfo {
                 id: "updates".into(),
                 enabled: true,
-                metalink: Some("https://mirrors.fedoraproject.org/metalink?repo=updates-f44".into()),
+                metalink: Some(
+                    "https://mirrors.fedoraproject.org/metalink?repo=updates-f44".into(),
+                ),
                 metadata_expire: Some(21_600),
                 timestamp: Some(1_796_693_035), // 2026-12-08 01:23 UTC
                 ..Default::default()
@@ -3487,14 +3538,19 @@ mod tests {
         let obsoleting = extract_obsoleting_upgrades(&goal_items, &existing_upgrades);
         assert_eq!(obsoleting.len(), 1);
         assert_eq!(obsoleting[0].name, "foo-ng");
-        assert_eq!(obsoleting[0].summary.as_deref(), Some("Replaces foo-legacy"));
+        assert_eq!(
+            obsoleting[0].summary.as_deref(),
+            Some("Replaces foo-legacy")
+        );
 
         let specs = vec![
             "openssl.x86_64".to_string(),
             "python3.14.x86_64".to_string(),
             "foo-ng.x86_64".to_string(),
         ];
-        let installed: HashSet<String> = ["openssl".into(), "python3.14".into()].into_iter().collect();
+        let installed: HashSet<String> = ["openssl".into(), "python3.14".into()]
+            .into_iter()
+            .collect();
         let (upg, inst) = partition_upgrade_and_install_specs(&specs, &installed);
         assert_eq!(upg, vec!["openssl.x86_64", "python3.14.x86_64"]);
         assert_eq!(inst, vec!["foo-ng.x86_64"]);
@@ -3545,7 +3601,10 @@ mod tests {
                     base_proxy.call("read_all_repos", &()).await
                 })
                 .expect("session method via conn.inner() must succeed without sender mismatch");
-            assert!(read_ok, "Base.read_all_repos via conn.inner() should return true");
+            assert!(
+                read_ok,
+                "Base.read_all_repos via conn.inner() should return true"
+            );
         }
 
         match get_history(5) {

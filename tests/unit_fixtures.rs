@@ -32,8 +32,8 @@ use fedora_updater::backend::mise::{
 use fedora_updater::backend::rpm_ostree::{
     check_exit_is_hard_error as rpm_ostree_exit_is_hard_error,
     check_exit_is_no_updates as rpm_ostree_exit_is_no_updates,
-    detect_reboot_needed as rpm_ostree_detect_reboot, parse_progress_line as parse_rpm_ostree_progress,
-    parse_status_json, parse_upgrade_check,
+    detect_reboot_needed as rpm_ostree_detect_reboot,
+    parse_progress_line as parse_rpm_ostree_progress, parse_status_json, parse_upgrade_check,
 };
 use fedora_updater::backend::rustup::{
     check_exit_is_ok as rustup_exit_is_ok, parse_progress_line as parse_rustup_progress,
@@ -59,10 +59,7 @@ fn dnf_fixtures_cover_check_repoquery_apply_and_errors() {
     assert_eq!(classic[3].name, "bind-libs");
     assert_eq!(classic[3].version, "32:9.18.50-2.fc44");
     assert_eq!(
-        classic
-            .iter()
-            .filter(|p| p.name == "firefox")
-            .count(),
+        classic.iter().filter(|p| p.name == "firefox").count(),
         1,
         "duplicate firefox row in fixture must deduplicate"
     );
@@ -200,13 +197,15 @@ fn flatpak_fixtures_cover_user_nvidia_extensions_and_apply_logs() {
         .collect();
     assert_eq!(user_refs.len(), 3);
     let user_args = update_args_for_refs(true, &user_refs);
-    assert_eq!(&user_args[..4], &["update", "--user", "-y", "--noninteractive"]);
+    assert_eq!(
+        &user_args[..4],
+        &["update", "--user", "-y", "--noninteractive"]
+    );
     assert_eq!(&user_args[4..], user_refs.as_slice());
 
     // 2. System NVIDIA extension fixture (related extension, shared ext once-only bytes, uninstall ignored)
     let sys_fx = read_flatpak_fixture("flatpak/check_system_nvidia_extension.json");
-    let sys_pkgs =
-        packages_from_flatpak_updates(sys_fx.update_source(), &sys_fx.refs, &sys_fx.ops);
+    let sys_pkgs = packages_from_flatpak_updates(sys_fx.update_source(), &sys_fx.refs, &sys_fx.ops);
     assert_eq!(sys_pkgs.len(), 3);
     assert_eq!(
         sys_pkgs[0].detail,
@@ -234,10 +233,7 @@ fn flatpak_fixtures_cover_user_nvidia_extensions_and_apply_logs() {
         .lines()
         .map(|l| parse_progress(UpdateSource::FlatpakSystem, l))
         .collect();
-    assert_eq!(
-        hints[1].package_name.as_deref(),
-        Some("org.signal.Signal")
-    );
+    assert_eq!(hints[1].package_name.as_deref(), Some("org.signal.Signal"));
     assert_eq!(hints[1].status, Some(PackageStatus::Downloading));
     assert_eq!(hints[1].progress, Some(0.45));
     assert_eq!(
@@ -266,7 +262,11 @@ fn flatpak_fixtures_cover_user_nvidia_extensions_and_apply_logs() {
     for line in err_log.lines() {
         assert_eq!(parse_flatpak_progress(line), ProgressHint::default());
     }
-    assert!(!detect_reboot(UpdateSource::FlatpakSystem, &happy_log, &sys_pkgs));
+    assert!(!detect_reboot(
+        UpdateSource::FlatpakSystem,
+        &happy_log,
+        &sys_pkgs
+    ));
 }
 
 #[test]
@@ -311,7 +311,10 @@ fn fwupd_fixtures_cover_json_text_fallback_progress_and_reboot() {
         .map(|l| parse_progress(UpdateSource::Firmware, l))
         .collect();
     assert_eq!(hints[0].status, Some(PackageStatus::Downloading));
-    assert_eq!(hints[1].phase_label.as_deref(), Some("Decompressing firmware"));
+    assert_eq!(
+        hints[1].phase_label.as_deref(),
+        Some("Decompressing firmware")
+    );
     assert_eq!(hints[2].status, Some(PackageStatus::Installing));
     assert_eq!(hints[2].progress, Some(0.60));
     assert_eq!(hints[3].phase_label.as_deref(), Some("Verifying firmware"));
@@ -328,8 +331,7 @@ fn fwupd_fixtures_cover_json_text_fallback_progress_and_reboot() {
 
     // 7. Battery error mid-run: error line does not emit 18% progress or reboot
     let battery_log = read_fixture("fwupd/apply_battery_error.txt");
-    let battery_hints: Vec<ProgressHint> =
-        battery_log.lines().map(parse_fwupd_progress).collect();
+    let battery_hints: Vec<ProgressHint> = battery_log.lines().map(parse_fwupd_progress).collect();
     assert_eq!(battery_hints[2], ProgressHint::default());
     assert!(!fwupd_detect_reboot(&battery_log));
 
@@ -363,7 +365,10 @@ fn release_upgrade_fixtures_cover_collections_and_os_release() {
     );
 
     let already_json = read_fixture("release_upgrade/collections_already_current.json");
-    assert_eq!(offer_from_collections(&already_json, current, "2026-11-15"), None);
+    assert_eq!(
+        offer_from_collections(&already_json, current, "2026-11-15"),
+        None
+    );
     assert_eq!(newest_active_newer_than(&already_json, 43), Some(44));
 
     let mixed_json = read_fixture("release_upgrade/collections_non_fedora_and_multi.json");
@@ -379,7 +384,10 @@ fn release_upgrade_fixtures_cover_collections_and_os_release() {
 
     let html_err = read_fixture("release_upgrade/collections_malformed.txt");
     assert_eq!(newest_active_newer_than(&html_err, current), None);
-    assert_eq!(offer_from_collections(&html_err, current, "2026-11-20"), None);
+    assert_eq!(
+        offer_from_collections(&html_err, current, "2026-11-20"),
+        None
+    );
 }
 
 #[test]
@@ -437,10 +445,12 @@ fn brew_fixtures_cover_outdated_pinned_malformed_and_upgrade_logs() {
         .collect();
     assert!(hints
         .iter()
-        .any(|h| h.package_name.as_deref() == Some("ripgrep") && h.status == Some(PackageStatus::Downloading)));
+        .any(|h| h.package_name.as_deref() == Some("ripgrep")
+            && h.status == Some(PackageStatus::Downloading)));
     assert!(hints
         .iter()
-        .any(|h| h.package_name.as_deref() == Some("ripgrep") && h.status == Some(PackageStatus::Installing)));
+        .any(|h| h.package_name.as_deref() == Some("ripgrep")
+            && h.status == Some(PackageStatus::Installing)));
     assert!(hints.iter().any(|h| {
         h.package_name.as_deref() == Some("ripgrep") && h.status == Some(PackageStatus::Completed)
     }));
@@ -454,7 +464,11 @@ fn brew_fixtures_cover_outdated_pinned_malformed_and_upgrade_logs() {
             == h.phase_label.as_deref()
             && h.phase_label.as_deref() == Some("Cleanup")
     }));
-    assert!(!detect_reboot(UpdateSource::Homebrew, &upgrade_log, &outdated));
+    assert!(!detect_reboot(
+        UpdateSource::Homebrew,
+        &upgrade_log,
+        &outdated
+    ));
 
     // 6. Partial error log marks completed item without fabricating progress for Error line
     let err_log = read_fixture("brew/upgrade_error.txt");
@@ -537,7 +551,9 @@ fn gnome_extensions_fixtures_cover_filtering_metadata_and_install_replies() {
             assert!(res.is_ok(), "{extension_id} should succeed");
         } else {
             let err = res.expect_err("reply should fail");
-            let expected_sub = case["expected_contains"].as_str().expect("expected_contains");
+            let expected_sub = case["expected_contains"]
+                .as_str()
+                .expect("expected_contains");
             assert!(
                 err.contains(expected_sub),
                 "{extension_id} error `{err}` should contain `{expected_sub}`"
@@ -548,8 +564,8 @@ fn gnome_extensions_fixtures_cover_filtering_metadata_and_install_replies() {
 
 #[test]
 fn rpm_ostree_fixtures_cover_status_diff_oci_progress_and_errors() {
-    let status = parse_status_json(&read_fixture("rpm_ostree/status.json"))
-        .expect("status.json parses");
+    let status =
+        parse_status_json(&read_fixture("rpm_ostree/status.json")).expect("status.json parses");
     let booted = status.booted_deployment().expect("booted deployment");
     assert_eq!(booted.version.as_deref(), Some("44.20261120.0"));
     assert!(booted.is_layered_package("htop"));
@@ -563,7 +579,10 @@ fn rpm_ostree_fixtures_cover_status_diff_oci_progress_and_errors() {
         .iter()
         .all(|p| p.source == UpdateSource::RpmOstree && !p.source.supports_selective_apply()));
 
-    let kernel = diff_pkgs.iter().find(|p| p.name == "kernel").expect("kernel");
+    let kernel = diff_pkgs
+        .iter()
+        .find(|p| p.name == "kernel")
+        .expect("kernel");
     assert_eq!(kernel.old_version.as_deref(), Some("6.14.10-300.fc44"));
     assert_eq!(kernel.version, "6.14.11-300.fc44");
     assert_eq!(kernel.arch, "x86_64");
@@ -571,11 +590,21 @@ fn rpm_ostree_fixtures_cover_status_diff_oci_progress_and_errors() {
     assert_eq!(kernel.advisories[0].id, "FEDORA-2026-11a2bc");
 
     let htop = diff_pkgs.iter().find(|p| p.name == "htop").expect("htop");
-    assert!(htop.detail.to_ascii_lowercase().contains("layered"), "{}", htop.detail);
+    assert!(
+        htop.detail.to_ascii_lowercase().contains("layered"),
+        "{}",
+        htop.detail
+    );
 
-    assert!(diff_pkgs.iter().any(|p| p.name == "fastfetch" && p.detail.contains("Added")));
-    assert!(diff_pkgs.iter().any(|p| p.name == "neofetch" && p.detail.contains("Removed")));
-    assert!(diff_pkgs.iter().any(|p| p.name == "curl" && p.detail.contains("Downgraded")));
+    assert!(diff_pkgs
+        .iter()
+        .any(|p| p.name == "fastfetch" && p.detail.contains("Added")));
+    assert!(diff_pkgs
+        .iter()
+        .any(|p| p.name == "neofetch" && p.detail.contains("Removed")));
+    assert!(diff_pkgs
+        .iter()
+        .any(|p| p.name == "curl" && p.detail.contains("Downgraded")));
 
     let none_raw = read_fixture("rpm_ostree/upgrade_check_none.txt");
     assert!(rpm_ostree_exit_is_no_updates(77, &none_raw));
@@ -598,12 +627,22 @@ fn rpm_ostree_fixtures_cover_status_diff_oci_progress_and_errors() {
     assert_eq!(recv_hint.status, Some(PackageStatus::Downloading));
     assert_eq!(recv_hint.progress, Some(0.42));
     let commit_hint = parse_progress(UpdateSource::RpmOstree, "Writing OSTree commit... done");
-    assert_eq!(commit_hint.phase_label.as_deref(), Some("Writing OSTree commit"));
+    assert_eq!(
+        commit_hint.phase_label.as_deref(),
+        Some("Writing OSTree commit")
+    );
     let staged_hint = parse_rpm_ostree_progress("Staging deployment... done");
-    assert_eq!(staged_hint.phase_label.as_deref(), Some("Deployment staged"));
+    assert_eq!(
+        staged_hint.phase_label.as_deref(),
+        Some("Deployment staged")
+    );
     assert_eq!(staged_hint.progress, Some(1.0));
     assert!(rpm_ostree_detect_reboot(&apply_raw, &diff_pkgs));
-    assert!(detect_reboot(UpdateSource::RpmOstree, &apply_raw, &diff_pkgs));
+    assert!(detect_reboot(
+        UpdateSource::RpmOstree,
+        &apply_raw,
+        &diff_pkgs
+    ));
     assert!(!rpm_ostree_detect_reboot(&none_raw, &[]));
 
     let err_raw = read_fixture("rpm_ostree/upgrade_error.txt");
@@ -674,7 +713,10 @@ fn containers_fixtures_cover_list_dedup_empty_and_upgrade_logs() {
     );
     assert_eq!(
         container_names_from_packages(&pkgs, UpdateSource::Toolbx),
-        vec![("toolbx:fedora-toolbox-43".into(), "fedora-toolbox-43".into())]
+        vec![(
+            "toolbx:fedora-toolbox-43".into(),
+            "fedora-toolbox-43".into()
+        )]
     );
 
     let dbox_log = read_fixture("containers/distrobox_upgrade_log.txt");
@@ -688,7 +730,10 @@ fn containers_fixtures_cover_list_dedup_empty_and_upgrade_logs() {
     assert!(!detect_reboot(UpdateSource::Distrobox, &dbox_log, &pkgs));
 
     let tbx_log = read_fixture("containers/toolbox_upgrade_log.txt");
-    let tbx_sync = parse_progress(UpdateSource::Toolbx, "[1/1] Upgrading curl-0:8.11.1-2.fc43.x86_64");
+    let tbx_sync = parse_progress(
+        UpdateSource::Toolbx,
+        "[1/1] Upgrading curl-0:8.11.1-2.fc43.x86_64",
+    );
     assert_eq!(tbx_sync.status, Some(PackageStatus::Installing));
     assert!(!detect_reboot(UpdateSource::Toolbx, &tbx_log, &pkgs));
 
@@ -709,8 +754,11 @@ fn toolchains_fixtures_cover_rustup_and_mise() {
     assert!(rustup_exit_is_ok(0));
     assert!(!rustup_exit_is_ok(1));
     assert_eq!(rust_user.len(), 3);
-    let plan_user =
-        split_apply_targets(None, &rust_user, Some(Path::new("/home/alice/.cargo/bin/rustup")));
+    let plan_user = split_apply_targets(
+        None,
+        &rust_user,
+        Some(Path::new("/home/alice/.cargo/bin/rustup")),
+    );
     assert_eq!(
         plan_user.toolchains,
         vec![
@@ -720,8 +768,7 @@ fn toolchains_fixtures_cover_rustup_and_mise() {
     );
     assert!(plan_user.self_update);
 
-    let rust_rpm =
-        parse_rustup_check_for_binary(&rust_raw, Some(Path::new("/usr/bin/rustup")));
+    let rust_rpm = parse_rustup_check_for_binary(&rust_raw, Some(Path::new("/usr/bin/rustup")));
     assert_eq!(rust_rpm.len(), 2);
     assert!(!rust_rpm.iter().any(|p| p.name == "rustup"));
 
@@ -809,5 +856,7 @@ fn cleanup_fixtures_parse_flatpak_unused_and_brew_autoremove() {
     plan.normalize();
     assert_eq!(plan.len(), 5);
     assert!(plan.known_reclaimable_bytes() > 1_500_000_000);
-    assert!(plan.summary_banner_title().starts_with("Clean up 5 unused items ("));
+    assert!(plan
+        .summary_banner_title()
+        .starts_with("Clean up 5 unused items ("));
 }

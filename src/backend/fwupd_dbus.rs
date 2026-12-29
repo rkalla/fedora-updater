@@ -327,7 +327,12 @@ pub struct FwupdHistoryEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct FwupdDeviceRequest {
-    #[serde(default, alias = "AppstreamId", alias = "DeviceId", alias = "RequestId")]
+    #[serde(
+        default,
+        alias = "AppstreamId",
+        alias = "DeviceId",
+        alias = "RequestId"
+    )]
     pub id: String,
     #[serde(default, alias = "RequestKind")]
     pub kind: u32,
@@ -399,7 +404,10 @@ pub fn evaluate_battery_safety(
         device.name.trim()
     };
 
-    if let Some(dev_level) = device.battery_level.filter(|&lvl| lvl < BATTERY_LEVEL_INVALID) {
+    if let Some(dev_level) = device
+        .battery_level
+        .filter(|&lvl| lvl < BATTERY_LEVEL_INVALID)
+    {
         let dev_threshold = device
             .battery_threshold
             .filter(|&t| t > 0)
@@ -420,8 +428,8 @@ pub fn evaluate_battery_safety(
     let requires_ac = (device.flags & DEVICE_FLAG_REQUIRE_AC) != 0;
     let host_level = (host_power.host_battery_level < BATTERY_LEVEL_INVALID)
         .then_some(host_power.host_battery_level);
-    let host_threshold = (host_power.host_battery_threshold > 0)
-        .then_some(host_power.host_battery_threshold);
+    let host_threshold =
+        (host_power.host_battery_threshold > 0).then_some(host_power.host_battery_threshold);
 
     if requires_ac && host_power.on_external_power == Some(false) {
         let detail = match (host_level, host_threshold) {
@@ -508,7 +516,11 @@ pub fn package_from_device_and_release(
         .map(ToString::to_string);
 
     let summary = match (release_sum, release_desc) {
-        (Some(sum), Some(desc)) if desc.to_ascii_lowercase().starts_with(&sum.to_ascii_lowercase()) => {
+        (Some(sum), Some(desc))
+            if desc
+                .to_ascii_lowercase()
+                .starts_with(&sum.to_ascii_lowercase()) =>
+        {
             Some(desc)
         }
         (Some(sum), Some(desc)) => Some(format!("{sum}\n{desc}")),
@@ -856,7 +868,10 @@ fn download_conditional(
         let stderr = String::from_utf8_lossy(&out.stderr);
         let detail = stderr.trim();
         return Err(if detail.is_empty() {
-            format!("curl failed downloading {url} (exit {:?})", out.status.code())
+            format!(
+                "curl failed downloading {url} (exit {:?})",
+                out.status.code()
+            )
         } else {
             format!("Failed to download {url}: {detail}")
         });
@@ -880,7 +895,10 @@ fn download_to_file(url: &str, dest: &Path, timeout_secs: &str) -> Result<File, 
         let stderr = String::from_utf8_lossy(&out.stderr);
         let detail = stderr.trim();
         return Err(if detail.is_empty() {
-            format!("curl failed downloading {url} (exit {:?})", out.status.code())
+            format!(
+                "curl failed downloading {url} (exit {:?})",
+                out.status.code()
+            )
         } else {
             format!("Failed to download {url}: {detail}")
         });
@@ -896,7 +914,10 @@ fn is_remote_stale(remote: &FwupdRemote, now_secs: u64) -> bool {
     if !cache_exists || remote.modification_time == 0 {
         return true;
     }
-    now_secs >= remote.modification_time.saturating_add(remote.refresh_interval)
+    now_secs
+        >= remote
+            .modification_time
+            .saturating_add(remote.refresh_interval)
 }
 
 fn refresh_stale_remotes(proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) {
@@ -937,7 +958,10 @@ fn refresh_stale_remotes(proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) {
             {
                 match download_conditional(uri, &data_path, cache_path, "15") {
                     Ok(ConditionalDownload::NotModified) => {
-                        on_line(format!("LVFS remote {} metadata is up to date", remote.remote_id));
+                        on_line(format!(
+                            "LVFS remote {} metadata is up to date",
+                            remote.remote_id
+                        ));
                         continue;
                     }
                     Ok(ConditionalDownload::Updated(f)) => {
@@ -956,11 +980,17 @@ fn refresh_stale_remotes(proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) {
                     }
                 }
             } else {
-                on_line(format!("Refreshing firmware metadata for {}…", remote.remote_id));
+                on_line(format!(
+                    "Refreshing firmware metadata for {}…",
+                    remote.remote_id
+                ));
                 download_to_file(uri, &data_path, "30")
             }
         } else {
-            on_line(format!("Refreshing firmware metadata for {}…", remote.remote_id));
+            on_line(format!(
+                "Refreshing firmware metadata for {}…",
+                remote.remote_id
+            ));
             download_to_file(uri, &data_path, "30")
         };
 
@@ -968,9 +998,10 @@ fn refresh_stale_remotes(proxy: &Proxy<'_>, on_line: &mut dyn FnMut(String)) {
             (Ok(data_file), Ok(sig_file)) => {
                 let data_fd = OwnedFd::from(StdOwnedFd::from(data_file));
                 let sig_fd = OwnedFd::from(StdOwnedFd::from(sig_file));
-                if let Err(e) =
-                    proxy.call::<_, _, ()>("UpdateMetadata", &(remote.remote_id.as_str(), data_fd, sig_fd))
-                {
+                if let Err(e) = proxy.call::<_, _, ()>(
+                    "UpdateMetadata",
+                    &(remote.remote_id.as_str(), data_fd, sig_fd),
+                ) {
                     on_line(format!(
                         "Could not refresh {} metadata over D-Bus: {e}",
                         remote.remote_id
@@ -1044,9 +1075,10 @@ pub fn check_updates(on_line: &mut dyn FnMut(String)) -> NativeOutcome<Vec<Packa
         if (release.summary.is_none() && release.description.is_none())
             || release.download_url().is_none()
         {
-            if let Ok(rels) =
-                proxy.call::<_, _, Vec<HashMap<String, OwnedValue>>>("GetReleases", &(device.device_id.as_str(),))
-            {
+            if let Ok(rels) = proxy.call::<_, _, Vec<HashMap<String, OwnedValue>>>(
+                "GetReleases",
+                &(device.device_id.as_str(),),
+            ) {
                 if let Some(matched) = rels
                     .iter()
                     .map(parse_release_dict)
@@ -1237,7 +1269,10 @@ pub fn apply_updates(
     let devices: Vec<FwupdDevice> = raw_devices.iter().map(parse_device_dict).collect();
 
     let mut targets: Vec<(&Package, &FwupdDevice)> = Vec::new();
-    for pkg in packages.iter().filter(|p| p.source == UpdateSource::Firmware) {
+    for pkg in packages
+        .iter()
+        .filter(|p| p.source == UpdateSource::Firmware)
+    {
         if let Some(dev) = find_matching_device(&devices, pkg) {
             targets.push((pkg, dev));
         } else {
@@ -1297,9 +1332,10 @@ pub fn apply_updates(
         };
         let mut release = parse_release_dict(first_raw);
         if release.download_url().is_none() {
-            if let Ok(rels) =
-                proxy.call::<_, _, Vec<HashMap<String, OwnedValue>>>("GetReleases", &(dev.device_id.as_str(),))
-            {
+            if let Ok(rels) = proxy.call::<_, _, Vec<HashMap<String, OwnedValue>>>(
+                "GetReleases",
+                &(dev.device_id.as_str(),),
+            ) {
                 let parsed: Vec<FwupdRelease> = rels.iter().map(parse_release_dict).collect();
                 if let Some(matched) = parsed
                     .iter()
@@ -1335,13 +1371,9 @@ pub fn apply_updates(
         };
 
         on_line(format!("Installing firmware for {}…", dev.name));
-        if let Err(e) = install_device_with_progress(
-            &dev.device_id,
-            &dev.name,
-            cab_file,
-            on_line,
-            on_progress,
-        ) {
+        if let Err(e) =
+            install_device_with_progress(&dev.device_id, &dev.name, cab_file, on_line, on_progress)
+        {
             return NativeOutcome::Handled(Err(e));
         }
 
@@ -1355,10 +1387,11 @@ pub fn apply_updates(
         });
     }
 
-    let final_devices: Vec<FwupdDevice> = match proxy.call::<_, _, Vec<HashMap<String, OwnedValue>>>("GetDevices", &()) {
-        Ok(raw) => raw.iter().map(parse_device_dict).collect(),
-        Err(_) => devices,
-    };
+    let final_devices: Vec<FwupdDevice> =
+        match proxy.call::<_, _, Vec<HashMap<String, OwnedValue>>>("GetDevices", &()) {
+            Ok(raw) => raw.iter().map(parse_device_dict).collect(),
+            Err(_) => devices,
+        };
     NativeOutcome::Handled(Ok(FwupdApplyOutcome {
         needs_reboot: devices_need_reboot(&final_devices),
     }))
@@ -1422,7 +1455,10 @@ mod tests {
             host_battery_threshold: 25,
             on_external_power: None,
         };
-        assert_eq!(evaluate_battery_safety(&dev, &desktop), BatterySafetyStatus::Ok);
+        assert_eq!(
+            evaluate_battery_safety(&dev, &desktop),
+            BatterySafetyStatus::Ok
+        );
 
         // Laptop on battery with DEVICE_FLAG_REQUIRE_AC -> blocked cleanly.
         let unplugged = FwupdHostPower {
@@ -1441,7 +1477,10 @@ mod tests {
             host_battery_threshold: 25,
             on_external_power: Some(true),
         };
-        assert_eq!(evaluate_battery_safety(&dev, &plugged), BatterySafetyStatus::Ok);
+        assert_eq!(
+            evaluate_battery_safety(&dev, &plugged),
+            BatterySafetyStatus::Ok
+        );
 
         // Laptop on battery below threshold even without REQUIRE_AC -> blocked.
         dev.flags &= !DEVICE_FLAG_REQUIRE_AC;
@@ -1523,7 +1562,10 @@ mod tests {
         let mut hist_map: HashMap<String, OwnedValue> = HashMap::new();
         hist_map.insert("DeviceId".into(), Value::from("dbx0").try_into().unwrap());
         hist_map.insert("Name".into(), Value::from("UEFI dbx").try_into().unwrap());
-        hist_map.insert("Version".into(), Value::from("20260402").try_into().unwrap());
+        hist_map.insert(
+            "Version".into(),
+            Value::from("20260402").try_into().unwrap(),
+        );
         hist_map.insert("UpdateState".into(), Value::from(2u32).try_into().unwrap());
 
         let parsed = parse_history_dict(&hist_map);
@@ -1558,7 +1600,8 @@ mod tests {
         let dest = Path::new("/tmp/meta.xml.zst");
         let cache = Path::new("/var/cache/fwupd/lvfs.xml.zst");
 
-        let uncond = build_conditional_curl_args("https://lvfs.example/meta.xml.zst", dest, None, "30");
+        let uncond =
+            build_conditional_curl_args("https://lvfs.example/meta.xml.zst", dest, None, "30");
         assert_eq!(
             uncond,
             vec![
@@ -1571,7 +1614,12 @@ mod tests {
             ]
         );
 
-        let cond = build_conditional_curl_args("https://lvfs.example/meta.xml.zst", dest, Some(cache), "15");
+        let cond = build_conditional_curl_args(
+            "https://lvfs.example/meta.xml.zst",
+            dest,
+            Some(cache),
+            "15",
+        );
         assert_eq!(
             cond,
             vec![
@@ -1612,9 +1660,7 @@ mod tests {
         }
 
         let status = glib::MainContext::new().block_on(async {
-            let conn = zbus::Connection::system()
-                .await
-                .expect("async system bus");
+            let conn = zbus::Connection::system().await.expect("async system bus");
             let p = zbus::Proxy::new(&conn, FWUPD_DEST, FWUPD_PATH, FWUPD_IFACE)
                 .await
                 .expect("async fwupd proxy");

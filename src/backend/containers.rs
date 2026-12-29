@@ -157,7 +157,11 @@ fn push_unique_container(
     if !seen_names.insert(info.name.clone()) {
         return;
     }
-    if !info.id.is_empty() && out.iter().any(|existing| ids_overlap(&existing.id, &info.id)) {
+    if !info.id.is_empty()
+        && out
+            .iter()
+            .any(|existing| ids_overlap(&existing.id, &info.id))
+    {
         return;
     }
     out.push(info);
@@ -261,7 +265,11 @@ fn slice_char_range(chars: &[char], start: usize, end: Option<usize>) -> String 
     if start >= stop {
         return String::new();
     }
-    chars[start..stop].iter().collect::<String>().trim().to_string()
+    chars[start..stop]
+        .iter()
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn parse_toolbox_row_by_layout(line: &str, layout: ToolboxHeaderLayout) -> Option<Vec<String>> {
@@ -354,7 +362,8 @@ pub fn parse_toolbox_list(output: &str) -> Vec<ContainerInfo> {
             continue;
         };
 
-        let cols = parse_toolbox_row_by_layout(line, hdr).unwrap_or_else(|| split_multi_space(trimmed));
+        let cols =
+            parse_toolbox_row_by_layout(line, hdr).unwrap_or_else(|| split_multi_space(trimmed));
         let has_status_col = hdr.status_char_start.is_some();
 
         let (id, name, created, status, image) = if has_status_col && cols.len() >= 5 {
@@ -471,19 +480,16 @@ pub fn parse_progress_line(line: &str) -> ProgressHint {
         return ProgressHint::default();
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("error:")
-        || lower.starts_with("warning:")
-        || lower.starts_with("e: ")
-    {
+    if lower.starts_with("error:") || lower.starts_with("warning:") || lower.starts_with("e: ") {
         return ProgressHint::default();
     }
 
     let mut hint = ProgressHint::default();
 
-    if let Some(rest) = trimmed
-        .strip_prefix("Container ")
-        .and_then(|s| s.strip_suffix(" upgraded.").or_else(|| s.strip_suffix(" upgraded successfully.")))
-    {
+    if let Some(rest) = trimmed.strip_prefix("Container ").and_then(|s| {
+        s.strip_suffix(" upgraded.")
+            .or_else(|| s.strip_suffix(" upgraded successfully."))
+    }) {
         let name = rest.trim();
         if !name.is_empty() {
             hint.package_name = Some(name.to_string());

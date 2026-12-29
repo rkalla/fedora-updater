@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use fedora_updater::backend::flatpak::FlatpakCheck;
-use fedora_updater::helper_protocol::{HelperCommand, HELLO_LINE};
+use fedora_updater::helper_protocol::{HelperCommand, DRAW_PREFIX, HELLO_LINE, LINE_PREFIX};
 use fedora_updater::orchestrator::{OrchestratorRuntime, WorkCancel};
 use fedora_updater::privilege::{PrivilegedSession, SessionError, SessionEvent};
 use tempfile::TempDir;
@@ -148,9 +148,7 @@ done
         );
 
         {
-            let _guard = HELPER_FORK_LOCK
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
+            let _guard = HELPER_FORK_LOCK.write().unwrap_or_else(|e| e.into_inner());
             let mut file = OpenOptions::new()
                 .create(true)
                 .truncate(true)
@@ -208,10 +206,24 @@ done
         (cmd.as_id().to_string(), idx)
     }
 
+    fn frame_wire_lines(lines: &[String]) -> String {
+        let framed: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                if l.starts_with(LINE_PREFIX) || l.starts_with(DRAW_PREFIX) {
+                    l.clone()
+                } else {
+                    format!("{LINE_PREFIX}{l}")
+                }
+            })
+            .collect();
+        format!("{}\n", framed.join("\n"))
+    }
+
     pub fn push_helper_lines(&self, cmd: HelperCommand, lines: Vec<String>, exit_code: i32) {
         let (id, idx) = self.alloc_step(cmd);
         if !lines.is_empty() {
-            let body = format!("{}\n", lines.join("\n"));
+            let body = Self::frame_wire_lines(&lines);
             fs::write(
                 self.inner.dir.path().join(format!("step.{id}.{idx}.lines")),
                 body,
@@ -237,7 +249,7 @@ done
     ) -> PausedStepGate {
         let (id, idx) = self.alloc_step(cmd);
         if !lines.is_empty() {
-            let body = format!("{}\n", lines.join("\n"));
+            let body = Self::frame_wire_lines(&lines);
             fs::write(
                 self.inner.dir.path().join(format!("step.{id}.{idx}.lines")),
                 body,
@@ -271,7 +283,7 @@ done
     pub fn push_helper_crash_after_lines(&self, cmd: HelperCommand, lines: Vec<String>) {
         let (id, idx) = self.alloc_step(cmd);
         if !lines.is_empty() {
-            let body = format!("{}\n", lines.join("\n"));
+            let body = Self::frame_wire_lines(&lines);
             fs::write(
                 self.inner.dir.path().join(format!("step.{id}.{idx}.lines")),
                 body,
@@ -339,9 +351,7 @@ done
     fn start_direct_retry(&self) -> Result<PrivilegedSession, SessionError> {
         for attempt in 0..10 {
             let res = {
-                let _guard = HELPER_FORK_LOCK
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
+                let _guard = HELPER_FORK_LOCK.read().unwrap_or_else(|e| e.into_inner());
                 PrivilegedSession::start_direct(&self.inner.script_path)
             };
             match res {
@@ -424,7 +434,8 @@ impl OrchestratorRuntime for PipeHelperRuntime {
         match &result {
             Err(SessionError::Closed)
             | Err(SessionError::Io(_))
-            | Err(SessionError::AuthDenied) => {
+            | Err(SessionError::AuthDenied)
+            | Err(SessionError::Protocol(_)) => {
                 self.inner.active_pid.store(0, Ordering::SeqCst);
                 drop(session);
             }
@@ -457,7 +468,9 @@ impl OrchestratorRuntime for PipeHelperRuntime {
         args: &[&str],
         on_line: &mut dyn FnMut(String),
     ) -> Result<i32, String> {
-        self.inner.local.run_cancellable_local(program, args, on_line)
+        self.inner
+            .local
+            .run_cancellable_local(program, args, on_line)
     }
 
     fn run_cancellable_local_env(
